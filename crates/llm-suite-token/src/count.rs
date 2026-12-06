@@ -133,12 +133,35 @@ pub fn estimate_tool_declarations_with(
 /// falls back to the built-in defaults. Hosts populate the override from the
 /// selected profile so one model's tokenizer does not skew another's budget.
 pub fn estimate_request_tokens(request: &LlmRequest) -> u32 {
-    let estimator = request
+    estimate_request_tokens_with(request, &estimator_for_request(request))
+}
+
+/// Estimate result plus the resolved tokenizer used for text counting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EstimateSummary {
+    pub tokens: u32,
+    /// `None` means the coefficient heuristic was used.
+    pub tokenizer: Option<String>,
+}
+
+/// Detailed counterpart of [`estimate_request_tokens`].
+///
+/// The tokenizer id is intended for diagnostics and UI display, not for
+/// billing. Provider usage remains the only billing source.
+pub fn estimate_request_tokens_detailed(request: &LlmRequest) -> EstimateSummary {
+    let estimator = estimator_for_request(request);
+    EstimateSummary {
+        tokens: estimate_request_tokens_with(request, &estimator),
+        tokenizer: estimator.tokenizer_id().map(str::to_string),
+    }
+}
+
+fn estimator_for_request(request: &LlmRequest) -> TokenEstimator {
+    request
         .token_estimation
         .as_ref()
         .map(TokenEstimator::from_config)
-        .unwrap_or_default();
-    estimate_request_tokens_with(request, &estimator)
+        .unwrap_or_default()
 }
 
 /// Estimate tokens for a full LLM request with an explicit estimator.

@@ -7,10 +7,21 @@ license.workspace = true
 repository.workspace = true
 description = "Token counting and handling for LLM messages"
 
+[features]
+default = []
+# Local BPE counting for OpenAI-family models.
+tokenizer-tiktoken = ["dep:tiktoken-rs"]
+# Local tokenizer.json counting for self-hosted and open models.
+tokenizer-hf = ["dep:tokenizers"]
+
 [dependencies]
 serde = { workspace = true }
 llm-suite-types.workspace = true
 serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tiktoken-rs = { version = "0.12.1", default-features = false, optional = true }
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"], optional = true }
 
 [dev-dependencies]
 llm-suite-common.workspace = true

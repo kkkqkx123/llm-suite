@@ -3,6 +3,10 @@
 //! Provides fast token count estimation supporting ASCII, CJK, and other Unicode.
 //! Used across the codebase for LLM request sizing, chunking, and content compression.
 
+use std::sync::Arc;
+
+use crate::tokenizer::Tokenizer;
+
 /// Tokens per ASCII symbol (punctuation) character
 ///
 /// Symbols like `->`, `(`, `{` are typically tokenized separately from
@@ -24,8 +28,10 @@ pub const MESSAGE_OVERHEAD_TOKENS: u32 = 4;
 ///
 /// Defaults are the historical built-in heuristics. Profiles can override
 /// individual dimensions through [`llm_suite_types::llm::TokenEstimationConfig`]
-/// so one tokenizer family does not have to fit every model.
-#[derive(Debug, Clone, Copy)]
+/// so one tokenizer family does not have to fit every model. When a local
+/// tokenizer is configured and resolvable, text counting uses it; the
+/// coefficients remain the fallback and still cover non-text overhead.
+#[derive(Debug, Clone)]
 pub struct TokenEstimator {
     /// Tokens per CJK character (default: 1.0)
     pub cjk_factor: f32,
@@ -49,6 +55,8 @@ pub struct TokenEstimator {
     pub remote_image_tokens: u32,
     /// Fixed overhead per audio/file attachment (default: 200)
     pub attachment_overhead: u32,
+    /// Resolved local tokenizer; `None` keeps the coefficient heuristic.
+    tokenizer: Option<Arc<dyn Tokenizer>>,
 }
 
 impl Default for TokenEstimator {
@@ -65,6 +73,7 @@ impl Default for TokenEstimator {
             image_base_tokens: 200,
             remote_image_tokens: 170,
             attachment_overhead: 200,
+            tokenizer: None,
         }
     }
 }
@@ -94,10 +103,14 @@ impl TokenEstimator {
             image_base_tokens: 200,
             remote_image_tokens: 170,
             attachment_overhead: 200,
+            tokenizer: None,
         }
     }
 
     /// Merge optional profile/request overrides over the built-in defaults.
+    ///
+    /// A configured tokenizer is resolved here. Resolution failures degrade
+    /// to the coefficient heuristic and are logged once by the resolver.
     pub fn from_config(config: &llm_suite_types::llm::TokenEstimationConfig) -> Self {
         let defaults = Self::default();
         Self {
@@ -125,7 +138,13 @@ impl TokenEstimator {
             attachment_overhead: config
                 .attachment_overhead
                 .unwrap_or(defaults.attachment_overhead),
+            tokenizer: crate::tokenizer::resolve_tokenizer(config.tokenizer.as_ref()),
         }
+    }
+
+    /// Diagnostic id of the resolved local tokenizer, if any.
+    pub fn tokenizer_id(&self) -> Option<&str> {
+        self.tokenizer.as_ref().map(|tokenizer| tokenizer.id())
     }
 
     /// Estimate token count for text using default factors
@@ -143,8 +162,18 @@ impl TokenEstimator {
 
     /// Estimate token count for text with this estimator's configuration
     ///
-    /// Uses fast path for ASCII-only text, otherwise processes character by character.
+    /// Uses a resolved local tokenizer when available; otherwise falls back
+    /// to the coefficient heuristic. The heuristic fast path handles
+    /// ASCII-only text without per-character work.
     pub fn estimate_with_config(&self, text: &str) -> usize {
+        match &self.tokenizer {
+            Some(tokenizer) => tokenizer.encode_len(text),
+            None => self.estimate_heuristic(text),
+        }
+    }
+
+    /// Coefficient-based estimate, ignoring any resolved tokenizer.
+    pub fn estimate_heuristic(&self, text: &str) -> usize {
         let bytes = text.as_bytes();
 
         // Fast path: ASCII-only text
