@@ -124,6 +124,7 @@ impl OpenaiChatCodec {
         crate::generation::apply_openai_chat(&mut body, &generation)?;
         crate::generation::apply_compat_strict(&mut body, profile.compat.as_ref());
         shared::merge_and_apply_params(&mut body, profile, &request.parameters);
+        shared::apply_openai_prompt_cache(&mut body, request);
 
         if !use_text_mode {
             // `tool` role messages must carry `tool_call_id` for OpenAI Chat.

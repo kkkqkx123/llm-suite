@@ -28,6 +28,15 @@ pub struct TokenUsageStats {
     /// `None` (Gemini does not report cache-write counts).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u32>,
+    /// Cache-write tokens at the 5-minute retention when the provider
+    /// reports the TTL breakdown (Anthropic `cache_creation`). `None`
+    /// when only the merged total is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m_tokens: Option<u32>,
+    /// Cache-write tokens at the 1-hour retention. `None` when the provider
+    /// does not report the TTL breakdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_tokens_cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,6 +69,10 @@ pub struct TokenUsageHistory {
     pub cache_read_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,6 +109,8 @@ impl TokenUsageHistory {
             reasoning_tokens: usage.reasoning_tokens,
             cache_read_tokens: usage.cache_read_tokens,
             cache_write_tokens: usage.cache_write_tokens,
+            cache_write_5m_tokens: usage.cache_write_5m_tokens,
+            cache_write_1h_tokens: usage.cache_write_1h_tokens,
             cost: usage.total_cost,
             model,
             profile,
@@ -134,6 +149,8 @@ mod tests {
             reasoning_tokens: Some(6),
             cache_read_tokens: Some(80),
             cache_write_tokens: Some(15),
+            cache_write_5m_tokens: Some(10),
+            cache_write_1h_tokens: Some(5),
             prompt_tokens_cost: None,
             completion_tokens_cost: None,
             total_cost: Some(0.42),
@@ -154,6 +171,8 @@ mod tests {
         assert_eq!(history.reasoning_tokens, Some(6));
         assert_eq!(history.cache_read_tokens, Some(80));
         assert_eq!(history.cache_write_tokens, Some(15));
+        assert_eq!(history.cache_write_5m_tokens, Some(10));
+        assert_eq!(history.cache_write_1h_tokens, Some(5));
         assert_eq!(history.cost, Some(0.42));
         assert_eq!(history.model.as_deref(), Some("claude-sonnet"));
         assert_eq!(history.profile.as_deref(), Some("p1"));

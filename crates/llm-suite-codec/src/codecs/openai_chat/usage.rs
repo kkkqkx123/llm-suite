@@ -40,6 +40,9 @@ pub fn parse_openai_usage(u: &serde_json::Value) -> llm_suite_types::llm::TokenU
         reasoning_tokens,
         cache_read_tokens,
         cache_write_tokens,
+        // OpenAI's automatic cache has no TTL split.
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
         prompt_tokens_cost: None,
         completion_tokens_cost: None,
         total_cost: None,

@@ -36,9 +36,8 @@ pub struct TokenPricing {
     /// falls back to the full input price.
     pub cache_write_5m_per_mtok: Option<f64>,
     /// Price per million cache-write input tokens at the 1-hour TTL.
-    /// Note: `TokenUsageStats.cache_write_tokens` merges both TTL buckets
-    /// (the Anthropic codec sums the breakdown), so this rate is only used
-    /// by callers that track the TTL split themselves.
+    /// Used when `TokenUsageStats.cache_write_1h_tokens` carries the split;
+    /// absent split or rate falls back to the 5-minute write rate.
     pub cache_write_1h_per_mtok: Option<f64>,
     /// Optional input-volume tiers. `None`/empty means flat pricing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,7 +57,7 @@ impl TokenPricing {
             output_per_mtok: cost.output_per_mtok,
             cache_read_per_mtok: cost.cache_read_per_mtok,
             cache_write_5m_per_mtok: cost.cache_write_per_mtok,
-            cache_write_1h_per_mtok: None,
+            cache_write_1h_per_mtok: cost.cache_write_1h_per_mtok,
             tiers: cost.tiers.as_ref().map(|tiers| {
                 tiers
                     .iter()
@@ -148,9 +147,10 @@ fn input_volume(usage: &TokenUsageStats, scope: CacheTokenScope) -> u64 {
 /// Under [`CacheTokenScope::SeparateFromPrompt`] the full `prompt_tokens` is
 /// billed at the base input rate and cache tokens are billed additionally.
 ///
-/// Cache writes are billed at the 5-minute rate because the unified usage
-/// model does not carry the TTL split; callers tracking the split themselves
-/// should compute the write term manually.
+/// Cache writes are billed per TTL bucket when the provider reported the
+/// split (`cache_write_5m_tokens` / `cache_write_1h_tokens`). Without a
+/// split, the merged `cache_write_tokens` is billed at the 5-minute rate.
+/// A missing 1-hour rate falls back to the 5-minute write rate.
 pub fn compute_cost(
     usage: &TokenUsageStats,
     pricing: &TokenPricing,
@@ -158,6 +158,7 @@ pub fn compute_cost(
 ) -> TokenCost {
     let cache_read = usage.cache_read_tokens.unwrap_or(0) as f64;
     let cache_write = usage.cache_write_tokens.unwrap_or(0) as f64;
+    let (cache_write_5m, cache_write_1h) = cache_write_split(usage);
 
     let non_cached_input = match scope {
         CacheTokenScope::IncludedInPrompt => {
@@ -169,18 +170,35 @@ pub fn compute_cost(
     let (input_rate, output_rate) = pricing.rates_for(input_volume(usage, scope));
 
     let read_rate = pricing.cache_read_per_mtok.unwrap_or(input_rate);
-    let write_rate = pricing.cache_write_5m_per_mtok.unwrap_or(input_rate);
+    let write_5m_rate = pricing.cache_write_5m_per_mtok.unwrap_or(input_rate);
+    let write_1h_rate = pricing.cache_write_1h_per_mtok.unwrap_or(write_5m_rate);
 
     let per_mtok = 1_000_000.0;
     let prompt_tokens_cost = non_cached_input * input_rate / per_mtok
         + cache_read * read_rate / per_mtok
-        + cache_write * write_rate / per_mtok;
+        + cache_write_5m * write_5m_rate / per_mtok
+        + cache_write_1h * write_1h_rate / per_mtok;
     let completion_tokens_cost = usage.completion_tokens as f64 * output_rate / per_mtok;
 
     TokenCost {
         prompt_tokens_cost,
         completion_tokens_cost,
         total_cost: prompt_tokens_cost + completion_tokens_cost,
+    }
+}
+
+/// Split the merged cache-write total into 5-minute and 1-hour buckets.
+///
+/// Both split fields present: each is billed at its own rate. One present:
+/// the remainder of the merged total fills the other bucket. Neither:
+/// the whole total is treated as 5-minute writes.
+fn cache_write_split(usage: &TokenUsageStats) -> (f64, f64) {
+    let total = usage.cache_write_tokens.unwrap_or(0) as f64;
+    match (usage.cache_write_5m_tokens, usage.cache_write_1h_tokens) {
+        (Some(five), Some(one)) => (five as f64, one as f64),
+        (Some(five), None) => (five as f64, (total - five as f64).max(0.0)),
+        (None, Some(one)) => ((total - one as f64).max(0.0), one as f64),
+        (None, None) => (total, 0.0),
     }
 }
 
@@ -240,6 +258,8 @@ mod tests {
             reasoning_tokens: None,
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
+            cache_write_5m_tokens: None,
+            cache_write_1h_tokens: None,
             prompt_tokens_cost: None,
             completion_tokens_cost: None,
             total_cost: None,
@@ -293,6 +313,42 @@ mod tests {
         assert!((cost.prompt_tokens_cost - expected_prompt).abs() < 1e-12);
         assert!((cost.completion_tokens_cost - 20.0 * 15.0 / 1e6).abs() < 1e-12);
         assert!((cost.total_cost - (expected_prompt + 300.0 / 1e6)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cache_write_ttl_split_uses_each_rate() {
+        let pricing = TokenPricing {
+            input_per_mtok: 3.0,
+            output_per_mtok: 15.0,
+            cache_read_per_mtok: Some(0.3),
+            cache_write_5m_per_mtok: Some(3.75),
+            cache_write_1h_per_mtok: Some(6.0),
+            tiers: None,
+        };
+        let mut stats = usage(0, 0, None, Some(100));
+        stats.cache_write_5m_tokens = Some(40);
+        stats.cache_write_1h_tokens = Some(60);
+        let cost = compute_cost(&stats, &pricing, CacheTokenScope::SeparateFromPrompt);
+        let expected = (40.0 * 3.75 + 60.0 * 6.0) / 1e6;
+        assert!((cost.prompt_tokens_cost - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn cache_write_without_ttl_split_uses_the_5m_rate() {
+        let pricing = TokenPricing {
+            input_per_mtok: 3.0,
+            output_per_mtok: 15.0,
+            cache_read_per_mtok: Some(0.3),
+            cache_write_5m_per_mtok: Some(3.75),
+            cache_write_1h_per_mtok: Some(6.0),
+            tiers: None,
+        };
+        let cost = compute_cost(
+            &usage(0, 0, None, Some(100)),
+            &pricing,
+            CacheTokenScope::SeparateFromPrompt,
+        );
+        assert!((cost.prompt_tokens_cost - 100.0 * 3.75 / 1e6).abs() < 1e-12);
     }
 
     #[test]
@@ -410,6 +466,7 @@ mod tests {
             output_per_mtok: 15.0,
             cache_read_per_mtok: Some(0.3),
             cache_write_per_mtok: Some(3.75),
+            cache_write_1h_per_mtok: Some(6.0),
             tiers: Some(vec![
                 ModelCostTier {
                     up_to_tokens: Some(200_000),
@@ -426,7 +483,7 @@ mod tests {
         let pricing = TokenPricing::from_model_cost(&cost);
         assert_eq!(pricing.input_per_mtok, 3.0);
         assert_eq!(pricing.cache_write_5m_per_mtok, Some(3.75));
-        assert_eq!(pricing.cache_write_1h_per_mtok, None);
+        assert_eq!(pricing.cache_write_1h_per_mtok, Some(6.0));
         assert_eq!(pricing.rates_for(100), (3.0, 15.0));
         assert_eq!(pricing.rates_for(500_000), (6.0, 22.5));
     }

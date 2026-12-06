@@ -46,6 +46,7 @@ pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde
     crate::generation::apply_openai_responses(&mut body, &generation)?;
     crate::generation::apply_compat_strict(&mut body, profile.compat.as_ref());
     super::super::shared::merge_and_apply_params(&mut body, profile, &request.parameters);
+    super::super::shared::apply_openai_prompt_cache(&mut body, request);
 
     if !use_text_mode {
         if let Some(tools) = &request.tools {
@@ -119,6 +120,29 @@ mod tests {
         assert!(
             body["tool_choice"].get("function").is_none(),
             "Responses names a function flat"
+        );
+    }
+
+    #[test]
+    fn typed_prompt_cache_fields_reach_the_wire() {
+        use llm_suite_types::llm::{LlmRequestCaching, PromptCacheRetention};
+
+        let codec = OpenaiResponseCodec::new();
+        let mut request = count_request();
+        request.prompt_caching = Some(LlmRequestCaching {
+            enabled: true,
+            ttl: None,
+            key: Some("conv-42".to_string()),
+            retention: Some(PromptCacheRetention::InMemory),
+        });
+        let built = codec
+            .build_request(&request, &count_profile())
+            .expect("must build");
+        let body = request_body(&built);
+        assert_eq!(body["prompt_cache_key"], serde_json::json!("conv-42"));
+        assert_eq!(
+            body["prompt_cache_retention"],
+            serde_json::json!("in_memory")
         );
     }
 

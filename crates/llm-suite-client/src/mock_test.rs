@@ -29,6 +29,7 @@ fn request(profile_id: &str, text: &str) -> LlmRequest {
         protocol_auto_converted: None,
         timeout_ms: None,
         prompt_caching: None,
+        token_estimation: None,
         cached_content: None,
         max_retries: None,
         retry_delay_ms: None,
@@ -194,11 +195,11 @@ async fn generate_on_stream_script_synthesizes_final_result() {
 #[tokio::test]
 async fn count_tokens_matches_production_estimation() {
     let client = MockLlmClient::new();
-    // "a b c d e f g h": 8 letters * 0.25 + 7 spaces * 0.5 = 5.5 -> 6,
-    // plus 4 tokens message overhead -> 10
+    // "a b c d e f g h": 8 letters * 0.25 + 7 spaces * 0.2 = 3.4 -> 3,
+    // plus 4 tokens message overhead -> 7
     let req = request("mock", "a b c d e f g h");
     let result = client.count_tokens(&req, None).await.unwrap();
-    assert_eq!(result.input_tokens, 10);
+    assert_eq!(result.input_tokens, 7);
 }
 
 #[tokio::test]

@@ -4,13 +4,16 @@ use llm_suite_types::llm::{LlmPromptCaching, ProviderCompat};
 
 /// Apply prompt-caching breakpoints (official `CacheControlEphemeralParam`
 /// shape: `{"type": "ephemeral", "ttl": "5m" | "1h"}`) on the last tool
-/// declaration, the system block, the first message and the last message
-/// — the four breakpoints the API allows — honoring the endpoint compat.
+/// declaration, the system block and the last message. The API allows four
+/// breakpoints; the last-message breakpoint already covers the whole prefix,
+/// so a separate first-message breakpoint would only duplicate it.
 ///
 /// Endpoints that reject the long retention (`supports_long_cache_retention
 /// == Some(false)`) get the provider-default retention instead of `1h`:
-/// the `ttl` marker is omitted, which the API reads as its default. Any
-/// other ttl value, and any other compat, passes through untouched.
+/// the `ttl` marker is omitted, which the API reads as its default. When
+/// `supports_cache_control_on_tools == Some(false)`, tool declarations stay
+/// uncached and the system/message breakpoints remain. Any other ttl value,
+/// and any other compat, passes through untouched.
 pub fn apply_prompt_caching_with_compat(
     body: &mut serde_json::Value,
     caching: &LlmPromptCaching,
@@ -26,60 +29,70 @@ pub fn apply_prompt_caching_with_compat(
         (ttl, _) => ttl.clone(),
     };
     let effective = LlmPromptCaching { ttl: effective_ttl };
-    apply_with_ttl(body, &effective);
+    apply_with_ttl(body, &effective, compat);
 }
 
-fn apply_with_ttl(body: &mut serde_json::Value, caching: &LlmPromptCaching) {
+fn apply_with_ttl(
+    body: &mut serde_json::Value,
+    caching: &LlmPromptCaching,
+    compat: Option<&ProviderCompat>,
+) {
     let mut control = serde_json::json!({"type": "ephemeral"});
     if let Some(ttl) = &caching.ttl {
         control["ttl"] = serde_json::json!(ttl);
     }
 
-    // Last tool declaration.
-    if let Some(tools) = body.get_mut("tools").and_then(|v| v.as_array_mut()) {
-        if let Some(last) = tools.last_mut() {
-            last["cache_control"] = control.clone();
+    // Last tool declaration. Endpoints that reject breakpoints on tools
+    // still get the system and last-message breakpoints.
+    let tools_cacheable = compat.and_then(|c| c.supports_cache_control_on_tools) != Some(false);
+    if tools_cacheable {
+        if let Some(tools) = body.get_mut("tools").and_then(|v| v.as_array_mut()) {
+            if let Some(last) = tools.last_mut() {
+                last["cache_control"] = control.clone();
+            }
         }
     }
 
     // System block: sent as a plain string elsewhere; the block-array form
-    // is required to carry `cache_control`.
-    if let Some(system) = body.get("system").and_then(|v| v.as_str()) {
-        body["system"] = serde_json::json!([{
-            "type": "text",
-            "text": system,
-            "cache_control": control.clone(),
-        }]);
+    // is required to carry `cache_control`. A custom body may already have
+    // converted it to blocks, in which case the last non-thinking block is
+    // marked instead of replacing the array.
+    if let Some(system) = body.get_mut("system") {
+        if let Some(text) = system.as_str() {
+            *system = serde_json::json!([{
+                "type": "text",
+                "text": text,
+                "cache_control": control.clone(),
+            }]);
+        } else if let Some(blocks) = system.as_array_mut() {
+            if let Some(block) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| !is_thinking_block(block))
+            {
+                block["cache_control"] = control.clone();
+            }
+        }
     }
 
-    // First and last message: the stable prefix and the current turn.
-    let message_count = body
-        .get("messages")
-        .and_then(|v| v.as_array())
-        .map(|messages| messages.len())
-        .unwrap_or(0);
-    for index in [0, message_count.saturating_sub(1)] {
-        if message_count == 0 {
-            break;
-        }
-        let Some(blocks) = body
-            .get_mut("messages")
-            .and_then(|v| v.as_array_mut())
-            .and_then(|m| m.get_mut(index))
-            .and_then(|m| m.get_mut("content"))
-            .and_then(|v| v.as_array_mut())
-        else {
-            continue;
-        };
-        // The thinking blocks carry no `cache_control`; the breakpoint goes
-        // on the last block that accepts one.
-        if let Some(block) = blocks
-            .iter_mut()
-            .rev()
-            .find(|block| !is_thinking_block(block))
-        {
-            block["cache_control"] = control.clone();
-        }
+    // Last message: the current turn, whose prefix already covers every
+    // earlier message. The thinking blocks carry no `cache_control`; the
+    // breakpoint goes on the last block that accepts one.
+    let Some(blocks) = body
+        .get_mut("messages")
+        .and_then(|v| v.as_array_mut())
+        .and_then(|messages| messages.last_mut())
+        .and_then(|message| message.get_mut("content"))
+        .and_then(|v| v.as_array_mut())
+    else {
+        return;
+    };
+    if let Some(block) = blocks
+        .iter_mut()
+        .rev()
+        .find(|block| !is_thinking_block(block))
+    {
+        block["cache_control"] = control.clone();
     }
 }
 

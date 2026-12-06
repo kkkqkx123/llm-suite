@@ -6,37 +6,43 @@
 //! `client::LlmClientImpl::count_tokens_inner`; this module never touches
 //! HTTP clients or codecs.
 
-use super::estimation::{estimate_tokens, TokenEstimator, MESSAGE_OVERHEAD_TOKENS};
+use super::estimation::TokenEstimator;
 use llm_suite_types::llm::LlmRequest;
 use llm_suite_types::message::{Message, MessageContent, MessageContentValue};
 
-/// Estimate tokens for a single message: content (text / rich blocks),
-/// thinking, tool calls, plus a fixed metadata overhead per message.
+/// Estimate tokens for a single message with the built-in estimator.
 pub fn estimate_message_tokens(msg: &Message) -> u32 {
+    estimate_message_tokens_with(msg, &TokenEstimator::default())
+}
+
+/// Estimate tokens for a single message: content (text / rich blocks),
+/// thinking, tool calls, plus the estimator's per-message overhead.
+pub fn estimate_message_tokens_with(msg: &Message, estimator: &TokenEstimator) -> u32 {
     let mut total = 0u32;
+    let tokens = |value: &str| estimator.estimate_with_config(value) as u32;
 
     match &msg.content {
-        MessageContentValue::Text(text) => total += estimate_tokens(text) as u32,
+        MessageContentValue::Text(text) => total += tokens(text),
         MessageContentValue::Rich(blocks) => {
             for block in blocks {
                 total += match block {
-                    MessageContent::Text { text } => estimate_tokens(text) as u32,
-                    MessageContent::Thinking { thinking, .. } => estimate_tokens(thinking) as u32,
+                    MessageContent::Text { text } => tokens(text),
+                    MessageContent::Thinking { thinking, .. } => tokens(thinking),
                     MessageContent::ToolUse { tool_use } => {
                         let json = serde_json::to_string(&tool_use.input).unwrap_or_default();
-                        estimate_tokens(&json) as u32
+                        tokens(&json)
                     }
                     MessageContent::ToolResult { tool_result } => {
                         // The plain-text content of the result counts on
                         // its own; the rich blocks add the media they
                         // carry.
-                        let mut total = estimate_tokens(&tool_result.content) as u32;
+                        let mut total = tokens(&tool_result.content);
                         if let Some(blocks) = &tool_result.blocks {
                             for block in blocks {
                                 total += match block {
-                                    MessageContent::Text { text } => estimate_tokens(text) as u32,
+                                    MessageContent::Text { text } => tokens(text),
                                     MessageContent::ImageUrl { image_url } => {
-                                        estimate_image_tokens(&image_url.url)
+                                        estimate_image_tokens_with(&image_url.url, estimator)
                                     }
                                     _ => 0,
                                 };
@@ -44,30 +50,32 @@ pub fn estimate_message_tokens(msg: &Message) -> u32 {
                         }
                         total
                     }
-                    MessageContent::ImageUrl { image_url } => estimate_image_tokens(&image_url.url),
-                    MessageContent::RedactedThinking { data } => estimate_tokens(data) as u32,
+                    MessageContent::ImageUrl { image_url } => {
+                        estimate_image_tokens_with(&image_url.url, estimator)
+                    }
+                    MessageContent::RedactedThinking { data } => tokens(data),
                     // Audio and file inputs are billed as their metadata
                     // plus a fixed per-item overhead; the payload itself is
                     // not text.
                     MessageContent::InputAudio { input_audio } => {
-                        estimate_tokens(&input_audio.format) as u32 + 200
+                        tokens(&input_audio.format) + estimator.attachment_overhead
                     }
                     MessageContent::FileInput { file } => match &file.source {
                         llm_suite_types::message::FileSource::Base64 { media_type, .. } => {
-                            estimate_tokens(media_type) as u32 + 200
+                            tokens(media_type) + estimator.attachment_overhead
                         }
                         llm_suite_types::message::FileSource::Url { url } => {
-                            estimate_tokens(url) as u32 + 200
+                            tokens(url) + estimator.attachment_overhead
                         }
                         llm_suite_types::message::FileSource::FileId { file_id } => {
-                            estimate_tokens(file_id) as u32 + 200
+                            tokens(file_id) + estimator.attachment_overhead
                         }
                         llm_suite_types::message::FileSource::Content { blocks } => blocks
                             .iter()
                             .map(|block| match block {
-                                MessageContent::Text { text } => estimate_tokens(text) as u32,
+                                MessageContent::Text { text } => tokens(text),
                                 MessageContent::ImageUrl { image_url } => {
-                                    estimate_image_tokens(&image_url.url)
+                                    estimate_image_tokens_with(&image_url.url, estimator)
                                 }
                                 _ => 0,
                             })
@@ -75,62 +83,89 @@ pub fn estimate_message_tokens(msg: &Message) -> u32 {
                     },
                     // A native block is provider JSON; its size is what
                     // the provider charges for.
-                    MessageContent::Native { payload, .. } => {
-                        estimate_tokens(&payload.to_string()) as u32
-                    }
+                    MessageContent::Native { payload, .. } => tokens(&payload.to_string()),
                 };
             }
         }
     }
 
     if let Some(thinking) = &msg.thinking {
-        total += estimate_tokens(thinking) as u32;
+        total += tokens(thinking);
     }
 
     if let Some(tool_calls) = &msg.tool_calls {
         if let Ok(json) = serde_json::to_string(tool_calls) {
-            total += estimate_tokens(&json) as u32;
+            total += tokens(&json);
         }
     }
 
-    total + MESSAGE_OVERHEAD_TOKENS
+    total + estimator.message_overhead
 }
 
 /// Estimate tokens for tool declarations alone (the per-request dynamic
 /// overhead that never accumulates into a message-array ledger).
 pub fn estimate_tool_declarations(tools: Option<&[llm_suite_types::tool::Tool]>) -> u32 {
+    estimate_tool_declarations_with(tools, &TokenEstimator::default())
+}
+
+/// Estimate tokens for tool declarations with an explicit estimator.
+pub fn estimate_tool_declarations_with(
+    tools: Option<&[llm_suite_types::tool::Tool]>,
+    estimator: &TokenEstimator,
+) -> u32 {
     let mut total = 0u32;
     for tool in tools.unwrap_or_default() {
-        total += estimate_tokens(&tool.name) as u32;
-        total += estimate_tokens(&tool.description) as u32;
+        total += estimator.estimate_with_config(&tool.name) as u32;
+        total += estimator.estimate_with_config(&tool.description) as u32;
         if let Some(params) = &tool.parameters {
             if let Ok(json) = serde_json::to_string(params) {
-                total += estimate_tokens(&json) as u32;
+                total += estimator.estimate_with_config(&json) as u32;
             }
         }
+        total += estimator.tool_overhead;
     }
     total
 }
 
 /// Estimate tokens for a full LLM request: messages + tool declarations.
+///
+/// Uses the request-level `token_estimation` override when present, then
+/// falls back to the built-in defaults. Hosts populate the override from the
+/// selected profile so one model's tokenizer does not skew another's budget.
 pub fn estimate_request_tokens(request: &LlmRequest) -> u32 {
+    let estimator = request
+        .token_estimation
+        .as_ref()
+        .map(TokenEstimator::from_config)
+        .unwrap_or_default();
+    estimate_request_tokens_with(request, &estimator)
+}
+
+/// Estimate tokens for a full LLM request with an explicit estimator.
+pub fn estimate_request_tokens_with(request: &LlmRequest, estimator: &TokenEstimator) -> u32 {
     let mut total = 0u32;
 
     for msg in &request.messages {
-        total += estimate_message_tokens(msg);
+        total += estimate_message_tokens_with(msg, estimator);
     }
 
-    total += estimate_tool_declarations(request.tools.as_deref());
+    total += estimate_tool_declarations_with(request.tools.as_deref(), estimator);
 
     total
+}
+
+/// Estimate tokens for an image reference with the built-in estimator.
+pub fn estimate_image_tokens(url_or_data_uri: &str) -> u32 {
+    estimate_image_tokens_with(url_or_data_uri, &TokenEstimator::default())
 }
 
 /// Estimate tokens for an image reference.
 ///
 /// Heuristic:
-/// - data URI: derive pixel count from base64 length, `ceil(pixels/750) + 200`
-/// - remote URL: conservative fixed estimate of 170 tokens
-pub fn estimate_image_tokens(url_or_data_uri: &str) -> u32 {
+/// - data URI: derive pixel count from base64 length,
+///   `ceil(pixels / image_pixels_per_token) + image_base_tokens`
+/// - remote URL: the estimator's `remote_image_tokens`
+pub fn estimate_image_tokens_with(url_or_data_uri: &str, estimator: &TokenEstimator) -> u32 {
     if let Some(rest) = url_or_data_uri.strip_prefix("data:") {
         let b64 = if let Some(semicolon) = rest.find(';') {
             rest[semicolon + 1..]
@@ -142,15 +177,24 @@ pub fn estimate_image_tokens(url_or_data_uri: &str) -> u32 {
         // Raw bytes ≈ 3/4 of base64 length; ~3 bytes per pixel (RGB)
         let bytes = b64.len() as f64 * 3.0 / 4.0;
         let pixels = bytes / 3.0;
-        (pixels / 750.0).ceil() as u32 + 200
+        let pixels_per_token = estimator.image_pixels_per_token.max(f32::EPSILON) as f64;
+        (pixels / pixels_per_token).ceil() as u32 + estimator.image_base_tokens
     } else {
-        170
+        estimator.remote_image_tokens
     }
 }
 
 /// Estimate the token count of the current conversation messages.
 pub fn estimate_messages(messages: &[Message]) -> u32 {
-    messages.iter().map(estimate_message_tokens).sum()
+    estimate_messages_with(messages, &TokenEstimator::default())
+}
+
+/// Estimate the token count of messages with an explicit estimator.
+pub fn estimate_messages_with(messages: &[Message], estimator: &TokenEstimator) -> u32 {
+    messages
+        .iter()
+        .map(|message| estimate_message_tokens_with(message, estimator))
+        .sum()
 }
 
 /// Estimator used by counting helpers.
@@ -161,6 +205,7 @@ pub fn default_estimator() -> TokenEstimator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use llm_suite_types::llm::TokenEstimationConfig;
     use llm_suite_types::message::{
         ImageUrlContent, Message, MessageContent, MessageContentValue, MessageRole,
         ToolResultContent,
@@ -319,6 +364,7 @@ mod tests {
             protocol_auto_converted: None,
             timeout_ms: None,
             prompt_caching: None,
+            token_estimation: None,
             cached_content: None,
             max_retries: None,
             retry_delay_ms: None,
@@ -332,5 +378,84 @@ mod tests {
     #[test]
     fn test_estimate_messages_empty() {
         assert_eq!(estimate_messages(&[]), 0);
+    }
+
+    #[test]
+    fn custom_estimator_changes_message_cost() {
+        let msg = text_message(MessageRole::User, "Hello");
+        let estimator = TokenEstimator::from_config(&TokenEstimationConfig {
+            latin_factor: Some(0.5),
+            message_overhead: Some(10),
+            ..Default::default()
+        });
+        // 5 * 0.5 = 2.5 -> 3, plus 10 overhead
+        assert_eq!(estimate_message_tokens_with(&msg, &estimator), 13);
+    }
+
+    #[test]
+    fn request_override_wins_over_defaults() {
+        let mut req = LlmRequest {
+            profile_id: "default".to_string(),
+            messages: vec![
+                text_message(MessageRole::System, "You are a helper"),
+                text_message(MessageRole::User, "你好"),
+            ],
+            parameters: None,
+            generation: None,
+            tools: None,
+            tool_call_protocol: None,
+            locked_tool_call_protocol: None,
+            violation_policy: None,
+            execution_id: None,
+            stream: None,
+            dead_loop_detection: None,
+            protocol_auto_converted: None,
+            timeout_ms: None,
+            prompt_caching: None,
+            token_estimation: None,
+            cached_content: None,
+            max_retries: None,
+            retry_delay_ms: None,
+            extra_headers: None,
+        };
+        let default = estimate_request_tokens(&req);
+        req.token_estimation = Some(TokenEstimationConfig {
+            message_overhead: Some(50),
+            ..Default::default()
+        });
+        // Two messages gain 46 overhead tokens each.
+        assert_eq!(estimate_request_tokens(&req), default + 92);
+    }
+
+    #[test]
+    fn custom_image_and_attachment_coefficients() {
+        let estimator = TokenEstimator::from_config(&TokenEstimationConfig {
+            remote_image_tokens: Some(10),
+            attachment_overhead: Some(7),
+            ..Default::default()
+        });
+        assert_eq!(
+            estimate_image_tokens_with("https://example.com/a.png", &estimator),
+            10
+        );
+        let msg = Message {
+            id: "id".to_string(),
+            role: MessageRole::User,
+            content: MessageContentValue::Rich(vec![MessageContent::InputAudio {
+                input_audio: llm_suite_types::message::InputAudioContent {
+                    data: "AAAA".to_string(),
+                    format: "wav".to_string(),
+                },
+            }]),
+            timestamp: 0,
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+            thinking: None,
+            thinking_signature: None,
+            metadata: None,
+        };
+        let total = estimate_message_tokens_with(&msg, &estimator);
+        assert!(total >= 7, "attachment overhead must apply: {total}");
     }
 }

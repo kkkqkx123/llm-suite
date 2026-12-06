@@ -169,6 +169,7 @@ pub fn parse_anthropic_response(body: &str) -> LlmResult<LlmResponseType> {
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as u32;
         let cache_write = cache_write_tokens(u).unwrap_or(0);
+        let (cache_write_5m_tokens, cache_write_1h_tokens) = super::usage::cache_write_split(u);
         llm_suite_types::llm::TokenUsageStats {
             // Anthropic reports the cached input tokens next to the
             // uncached ones; `prompt_tokens` stays the uncached count so
@@ -190,6 +191,8 @@ pub fn parse_anthropic_response(body: &str) -> LlmResult<LlmResponseType> {
                 .and_then(|v| v.as_u64())
                 .map(|r| r as u32),
             cache_write_tokens: cache_write_tokens(u),
+            cache_write_5m_tokens,
+            cache_write_1h_tokens,
             prompt_tokens_cost: None,
             completion_tokens_cost: None,
             total_cost: None,

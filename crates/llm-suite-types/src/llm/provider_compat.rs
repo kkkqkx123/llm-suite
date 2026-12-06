@@ -12,6 +12,7 @@ use super::generation::LlmMaxTokenField;
 /// message roles), `supports_strict_mode` (OpenAI Chat/Responses strict
 /// markers), `supports_mid_convo_system_messages` (OpenAI Chat system
 /// placement), `supports_long_cache_retention` (Anthropic cache ttl),
+/// `supports_cache_control_on_tools` (Anthropic tool breakpoints),
 /// `max_tokens_field` (OpenAI Chat output-limit field via generation).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ProviderCompat {
@@ -31,6 +32,11 @@ pub struct ProviderCompat {
     /// Whether a long (1h) prompt-cache TTL is accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_long_cache_retention: Option<bool>,
+    /// Whether `cache_control` is accepted on tool declarations. Some
+    /// Anthropic-compatible gateways only accept breakpoints on system and
+    /// message content; `Some(false)` keeps tools uncached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_cache_control_on_tools: Option<bool>,
     /// Wire field used for the OpenAI Chat output limit. Falls back to
     /// the per-request `max_token_field` in `LlmGenerationParams` when
     /// set; compat only supplies the profile-wide default.
@@ -53,6 +59,9 @@ impl ProviderCompat {
         if over.supports_long_cache_retention.is_some() {
             self.supports_long_cache_retention = over.supports_long_cache_retention;
         }
+        if over.supports_cache_control_on_tools.is_some() {
+            self.supports_cache_control_on_tools = over.supports_cache_control_on_tools;
+        }
         if over.max_tokens_field.is_some() {
             self.max_tokens_field = over.max_tokens_field;
         }
@@ -64,6 +73,7 @@ impl ProviderCompat {
             && self.supports_strict_mode.is_none()
             && self.supports_mid_convo_system_messages.is_none()
             && self.supports_long_cache_retention.is_none()
+            && self.supports_cache_control_on_tools.is_none()
             && self.max_tokens_field.is_none()
     }
 

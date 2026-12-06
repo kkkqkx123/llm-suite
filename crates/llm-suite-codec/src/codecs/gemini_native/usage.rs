@@ -48,6 +48,9 @@ pub fn parse_usage_metadata(u: &serde_json::Value) -> llm_suite_types::llm::Toke
         reasoning_tokens,
         cache_read_tokens,
         cache_write_tokens: None,
+        // Gemini reports cache hits only; it has no cache-write TTL split.
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
         prompt_tokens_cost: None,
         completion_tokens_cost: None,
         total_cost: None,

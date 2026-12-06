@@ -227,6 +227,8 @@ mod tests {
             reasoning_tokens: reasoning,
             cache_read_tokens: cache_read,
             cache_write_tokens: cache_write,
+            cache_write_5m_tokens: None,
+            cache_write_1h_tokens: None,
             prompt_tokens_cost: None,
             completion_tokens_cost: None,
             total_cost: None,

@@ -20,13 +20,35 @@ pub const WHITESPACE_FACTOR: f32 = 0.2;
 /// Tokens per message metadata overhead (role, separators, etc.)
 pub const MESSAGE_OVERHEAD_TOKENS: u32 = 4;
 
-/// Token estimator for mixed-language text
+/// Token estimator for mixed-language text.
+///
+/// Defaults are the historical built-in heuristics. Profiles can override
+/// individual dimensions through [`llm_suite_types::llm::TokenEstimationConfig`]
+/// so one tokenizer family does not have to fit every model.
 #[derive(Debug, Clone, Copy)]
 pub struct TokenEstimator {
     /// Tokens per CJK character (default: 1.0)
-    cjk_factor: f32,
+    pub cjk_factor: f32,
     /// Tokens per Latin character (default: 0.25, ~4 chars per token)
-    latin_factor: f32,
+    pub latin_factor: f32,
+    /// Tokens per ASCII punctuation character (default: 1.0)
+    pub symbol_factor: f32,
+    /// Tokens per ASCII whitespace character (default: 0.2)
+    pub whitespace_factor: f32,
+    /// Tokens per other Unicode character (default: 1.0)
+    pub other_unicode_factor: f32,
+    /// Fixed overhead per message (default: 4)
+    pub message_overhead: u32,
+    /// Fixed overhead per tool declaration (default: 0)
+    pub tool_overhead: u32,
+    /// Pixels per token for base64 images (default: 750.0)
+    pub image_pixels_per_token: f32,
+    /// Fixed overhead per base64 image (default: 200)
+    pub image_base_tokens: u32,
+    /// Fixed estimate per remote image (default: 170)
+    pub remote_image_tokens: u32,
+    /// Fixed overhead per audio/file attachment (default: 200)
+    pub attachment_overhead: u32,
 }
 
 impl Default for TokenEstimator {
@@ -34,12 +56,23 @@ impl Default for TokenEstimator {
         Self {
             cjk_factor: 1.0,
             latin_factor: 0.25,
+            symbol_factor: SYMBOL_FACTOR,
+            whitespace_factor: WHITESPACE_FACTOR,
+            other_unicode_factor: 1.0,
+            message_overhead: MESSAGE_OVERHEAD_TOKENS,
+            tool_overhead: 0,
+            image_pixels_per_token: 750.0,
+            image_base_tokens: 200,
+            remote_image_tokens: 170,
+            attachment_overhead: 200,
         }
     }
 }
 
 impl TokenEstimator {
-    /// Create a new token estimator with custom factors
+    /// Create a new token estimator with custom CJK and Latin factors.
+    ///
+    /// Remaining dimensions keep their defaults.
     ///
     /// # Example
     ///
@@ -52,6 +85,46 @@ impl TokenEstimator {
         Self {
             cjk_factor,
             latin_factor,
+            symbol_factor: SYMBOL_FACTOR,
+            whitespace_factor: WHITESPACE_FACTOR,
+            other_unicode_factor: 1.0,
+            message_overhead: MESSAGE_OVERHEAD_TOKENS,
+            tool_overhead: 0,
+            image_pixels_per_token: 750.0,
+            image_base_tokens: 200,
+            remote_image_tokens: 170,
+            attachment_overhead: 200,
+        }
+    }
+
+    /// Merge optional profile/request overrides over the built-in defaults.
+    pub fn from_config(config: &llm_suite_types::llm::TokenEstimationConfig) -> Self {
+        let defaults = Self::default();
+        Self {
+            cjk_factor: config.cjk_factor.unwrap_or(defaults.cjk_factor),
+            latin_factor: config.latin_factor.unwrap_or(defaults.latin_factor),
+            symbol_factor: config.symbol_factor.unwrap_or(defaults.symbol_factor),
+            whitespace_factor: config
+                .whitespace_factor
+                .unwrap_or(defaults.whitespace_factor),
+            other_unicode_factor: config
+                .other_unicode_factor
+                .unwrap_or(defaults.other_unicode_factor),
+            message_overhead: config.message_overhead.unwrap_or(defaults.message_overhead),
+            tool_overhead: config.tool_overhead.unwrap_or(defaults.tool_overhead),
+            image_pixels_per_token: config
+                .image_pixels_per_token
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(defaults.image_pixels_per_token),
+            image_base_tokens: config
+                .image_base_tokens
+                .unwrap_or(defaults.image_base_tokens),
+            remote_image_tokens: config
+                .remote_image_tokens
+                .unwrap_or(defaults.remote_image_tokens),
+            attachment_overhead: config
+                .attachment_overhead
+                .unwrap_or(defaults.attachment_overhead),
         }
     }
 
@@ -82,8 +155,8 @@ impl TokenEstimator {
             let symbols = bytes.iter().filter(|&&b| b.is_ascii_punctuation()).count();
             let letters = non_ws - symbols;
             let tokens = letters as f32 * self.latin_factor
-                + symbols as f32 * SYMBOL_FACTOR
-                + ascii_ws as f32 * WHITESPACE_FACTOR;
+                + symbols as f32 * self.symbol_factor
+                + ascii_ws as f32 * self.whitespace_factor;
             return tokens.round() as usize;
         }
 
@@ -92,7 +165,7 @@ impl TokenEstimator {
         // Count ASCII whitespace quickly
         let ascii_ws =
             count_byte(bytes, b' ') + count_byte(bytes, b'\t') + count_byte(bytes, b'\n');
-        count += ascii_ws as f32 * WHITESPACE_FACTOR;
+        count += ascii_ws as f32 * self.whitespace_factor;
 
         // Process each character
         for ch in text.chars() {
@@ -104,12 +177,11 @@ impl TokenEstimator {
                 count += self.cjk_factor;
             } else if ch.is_ascii_punctuation() {
                 // Symbols are tokenized separately from identifiers
-                count += SYMBOL_FACTOR;
+                count += self.symbol_factor;
             } else if ch.is_ascii() {
                 count += self.latin_factor;
             } else {
-                // Other Unicode (emoji, symbols, etc.) - count as 1 token
-                count += 1.0;
+                count += self.other_unicode_factor;
             }
         }
 
@@ -154,13 +226,13 @@ impl TokenEstimator {
             let ch_tokens = if Self::is_cjk(ch) {
                 self.cjk_factor
             } else if ch.is_ascii_punctuation() {
-                SYMBOL_FACTOR
+                self.symbol_factor
             } else if ch.is_ascii() && !ch.is_ascii_whitespace() && !ch.is_ascii_control() {
                 self.latin_factor
             } else if ch.is_ascii_whitespace() {
-                WHITESPACE_FACTOR
+                self.whitespace_factor
             } else {
-                1.0
+                self.other_unicode_factor
             };
 
             if tokens + ch_tokens > max_tokens as f32 {
@@ -207,10 +279,7 @@ fn count_byte(bytes: &[u8], target: u8) -> usize {
 }
 
 /// Global default estimator
-static DEFAULT_ESTIMATOR: TokenEstimator = TokenEstimator {
-    cjk_factor: 1.0,
-    latin_factor: 0.25,
-};
+static DEFAULT_ESTIMATOR: TokenEstimator = TokenEstimator::new(1.0, 0.25);
 
 /// Estimate tokens using default estimator
 ///

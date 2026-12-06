@@ -36,6 +36,7 @@ pub fn profile_with(auth_type: Option<&str>) -> LlmProfile {
         ),
         stream_options: None,
         prompt_caching: None,
+        token_estimation: None,
         context_window_size: None,
         max_output_tokens: None,
         proxy: None,

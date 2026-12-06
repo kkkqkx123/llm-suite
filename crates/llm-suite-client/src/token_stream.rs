@@ -400,6 +400,8 @@ mod tests {
                         reasoning_tokens: Some(6),
                         cache_read_tokens: Some(80),
                         cache_write_tokens: Some(15),
+                        cache_write_5m_tokens: Some(10),
+                        cache_write_1h_tokens: Some(5),
                         prompt_tokens_cost: None,
                         completion_tokens_cost: None,
                         total_cost: None,
@@ -430,6 +432,8 @@ mod tests {
         assert_eq!(report.usage.reasoning_tokens, Some(6));
         assert_eq!(report.usage.cache_read_tokens, Some(80));
         assert_eq!(report.usage.cache_write_tokens, Some(15));
+        assert_eq!(report.usage.cache_write_5m_tokens, Some(10));
+        assert_eq!(report.usage.cache_write_1h_tokens, Some(5));
     }
 
     /// Captures the per-stream generation statistics forwarded to
@@ -499,6 +503,8 @@ mod tests {
                         reasoning_tokens: None,
                         cache_read_tokens: None,
                         cache_write_tokens: None,
+                        cache_write_5m_tokens: None,
+                        cache_write_1h_tokens: None,
                         prompt_tokens_cost: None,
                         completion_tokens_cost: None,
                         total_cost: None,

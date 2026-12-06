@@ -25,6 +25,24 @@ pub fn cache_write_tokens(usage: &serde_json::Value) -> Option<u32> {
     (sum > 0).then_some(sum as u32)
 }
 
+/// TTL breakdown of the cache-write counters. Returns `(5m, 1h)` with
+/// `None` for buckets the provider did not report.
+pub fn cache_write_split(usage: &serde_json::Value) -> (Option<u32>, Option<u32>) {
+    let Some(creation) = usage.get("cache_creation") else {
+        return (None, None);
+    };
+    let read = |key: &str| {
+        creation
+            .get(key)
+            .and_then(|v| v.as_u64())
+            .map(|value| value as u32)
+    };
+    (
+        read("ephemeral_5m_input_tokens"),
+        read("ephemeral_1h_input_tokens"),
+    )
+}
+
 /// Build a usage event from an Anthropic usage object. Returns `None`
 /// when the object carries no counters at all, so zero-usage events never
 /// clobber accumulated values.
@@ -47,6 +65,7 @@ pub fn stream_usage(usage: &serde_json::Value) -> Option<MessageStreamUsage> {
         .and_then(|v| v.as_u64())
         .map(|r| r as u32);
     let cache_write_tokens = cache_write_tokens(usage);
+    let (cache_write_5m_tokens, cache_write_1h_tokens) = cache_write_split(usage);
 
     if prompt_tokens == 0
         && completion_tokens == 0
@@ -67,6 +86,8 @@ pub fn stream_usage(usage: &serde_json::Value) -> Option<MessageStreamUsage> {
             reasoning_tokens,
             cache_read_tokens,
             cache_write_tokens,
+            cache_write_5m_tokens,
+            cache_write_1h_tokens,
             prompt_tokens_cost: None,
             completion_tokens_cost: None,
             total_cost: None,

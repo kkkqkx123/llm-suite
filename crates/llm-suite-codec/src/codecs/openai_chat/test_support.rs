@@ -6,7 +6,10 @@
 
 use super::OpenaiChatCodec;
 use crate::codecs::LlmCodec;
-use llm_suite_types::llm::{LlmProfile, LlmRequest, LlmStreamOptions, ToolCallProtocol};
+use llm_suite_types::llm::{
+    LlmProfile, LlmRequest, LlmRequestCaching, LlmStreamOptions, PromptCacheRetention,
+    ToolCallProtocol,
+};
 use llm_suite_types::message::{Message, MessageContent, MessageContentValue, MessageRole};
 
 pub(crate) fn text_msg(role: MessageRole, text: &str) -> Message {
@@ -48,6 +51,7 @@ pub(crate) fn profile() -> LlmProfile {
         query_params: None,
         stream_options: None,
         prompt_caching: None,
+        token_estimation: None,
         context_window_size: None,
         max_output_tokens: None,
         proxy: None,
@@ -89,6 +93,7 @@ pub(crate) fn request_with_format(format: ToolCallProtocol) -> LlmRequest {
         protocol_auto_converted: None,
         timeout_ms: None,
         prompt_caching: None,
+        token_estimation: None,
         cached_content: None,
         max_retries: None,
         retry_delay_ms: None,
@@ -230,14 +235,32 @@ mod tests {
 
     #[test]
     fn prompt_cache_key_passthrough_via_request_parameters() {
-        // OpenAI prompt caching is automatic; `prompt_cache_key` (cache
-        // routing hint) reaches the wire through the generic request
-        // `parameters` passthrough — no dedicated field needed.
+        // The untyped passthrough remains an escape hatch for callers that
+        // do not use the typed request fields.
         let mut req = request_with_format(ToolCallProtocol::Native);
         req.parameters = Some(serde_json::json!({"prompt_cache_key": "conv-42"}));
         let codec = OpenaiChatCodec::new();
         let body = codec.build_body(&req, &profile()).unwrap();
         assert_eq!(body["prompt_cache_key"], serde_json::json!("conv-42"));
+    }
+
+    #[test]
+    fn typed_prompt_cache_fields_win_over_parameters() {
+        let mut req = request_with_format(ToolCallProtocol::Native);
+        req.parameters = Some(serde_json::json!({
+            "prompt_cache_key": "from-params",
+            "prompt_cache_retention": "in_memory",
+        }));
+        req.prompt_caching = Some(LlmRequestCaching {
+            enabled: true,
+            ttl: None,
+            key: Some("conv-42".to_string()),
+            retention: Some(PromptCacheRetention::TwentyFourHours),
+        });
+        let codec = OpenaiChatCodec::new();
+        let body = codec.build_body(&req, &profile()).unwrap();
+        assert_eq!(body["prompt_cache_key"], serde_json::json!("conv-42"));
+        assert_eq!(body["prompt_cache_retention"], serde_json::json!("24h"));
     }
 
     #[test]

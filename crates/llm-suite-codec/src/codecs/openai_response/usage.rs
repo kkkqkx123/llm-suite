@@ -35,6 +35,9 @@ pub fn parse_responses_usage(u: &serde_json::Value) -> TokenUsageStats {
             .and_then(|d| d.get("cache_write_tokens"))
             .and_then(|v| v.as_u64())
             .map(|r| r as u32),
+        // OpenAI's automatic cache has no TTL split.
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
         prompt_tokens_cost: None,
         completion_tokens_cost: None,
         total_cost: None,

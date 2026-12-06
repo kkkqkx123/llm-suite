@@ -243,6 +243,7 @@ mod tests {
             query_params: None,
             stream_options: None,
             prompt_caching: None,
+            token_estimation: None,
             context_window_size: None,
             max_output_tokens: None,
             proxy: None,

@@ -68,6 +68,11 @@ pub struct LlmRequest {
     /// including explicitly disabling caching for a caching profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_caching: Option<super::profile::LlmRequestCaching>,
+    /// Per-request token-estimation override. Local-only: used by
+    /// context-budget/compression estimates and provider count-tokens
+    /// fallbacks, never serialized to the provider request.
+    #[serde(default, skip_serializing)]
+    pub token_estimation: Option<super::TokenEstimationConfig>,
     /// Gemini-native `cachedContent` resource name (e.g.
     /// `"cachedContents/abc123"`) referencing a pre-built context cache.
     /// Honored by the Gemini native codec; ignored by other codecs.

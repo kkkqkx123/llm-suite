@@ -12,7 +12,8 @@ pub struct LlmStreamOptions {
 ///
 /// Presence of this field enables caching. Breakpoints are placed on the last
 /// tool declaration, the system block and the last message content block
-/// (at most 3 of the 4 API-allowed breakpoints).
+/// (3 of the 4 API-allowed breakpoints; the last message already covers the
+/// prefix cached by a first-message breakpoint).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LlmPromptCaching {
     /// Cache entry time-to-live: `"5m"` (provider default) or `"1h"`.
@@ -20,18 +21,45 @@ pub struct LlmPromptCaching {
     pub ttl: Option<String>,
 }
 
+/// OpenAI prompt-cache retention hint (`prompt_cache_retention`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PromptCacheRetention {
+    #[serde(rename = "in_memory")]
+    InMemory,
+    #[serde(rename = "24h")]
+    TwentyFourHours,
+}
+
+impl PromptCacheRetention {
+    /// Wire value expected by the OpenAI API.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InMemory => "in_memory",
+            Self::TwentyFourHours => "24h",
+        }
+    }
+}
+
 /// Per-request prompt-caching override carried on `LlmRequest`.
 ///
 /// When present it replaces the profile-level `prompt_caching` decision for
 /// that single request — including explicitly disabling caching for a profile
-/// that enables it. Currently honored by the Anthropic codec.
+/// that enables it. Honored by the Anthropic and OpenAI codecs.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LlmRequestCaching {
     /// Enable or disable prompt caching for this request.
     pub enabled: bool,
-    /// Cache entry time-to-live: `"5m"` (provider default) or `"1h"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Anthropic cache entry time-to-live: `"5m"` (provider default) or `"1h"`.
+    /// `None` inherits the profile TTL when the profile enables caching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
+    /// OpenAI `prompt_cache_key` routing hint. Use a stable conversation or
+    /// session identifier so related requests share a cache bucket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// OpenAI `prompt_cache_retention` hint. `None` leaves the provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<PromptCacheRetention>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,6 +117,10 @@ pub struct LlmProfile {
     /// breakpoints when present).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_caching: Option<LlmPromptCaching>,
+    /// Optional per-profile token-estimation coefficients. Used by local
+    /// context-budget and compression estimates; never sent to providers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_estimation: Option<super::TokenEstimationConfig>,
     /// Model's maximum input context window size in tokens.
     ///
     /// This is a **model capability** property, distinct from the per-request

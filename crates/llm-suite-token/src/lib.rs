@@ -7,8 +7,10 @@ pub mod pricing_resolver;
 pub mod usage;
 
 pub use count::{
-    estimate_image_tokens, estimate_message_tokens, estimate_messages, estimate_request_tokens,
-    estimate_tool_declarations,
+    estimate_image_tokens, estimate_image_tokens_with, estimate_message_tokens,
+    estimate_message_tokens_with, estimate_messages, estimate_messages_with,
+    estimate_request_tokens, estimate_request_tokens_with, estimate_tool_declarations,
+    estimate_tool_declarations_with,
 };
 pub use estimation::{estimate_tokens, TokenEstimator};
 pub use pricing::{

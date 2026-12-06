@@ -28,6 +28,8 @@ pub fn merge_usage(
     };
     let cache_read_tokens = u.cache_read_tokens.or(prev.cache_read_tokens);
     let cache_write_tokens = u.cache_write_tokens.or(prev.cache_write_tokens);
+    let cache_write_5m_tokens = u.cache_write_5m_tokens.or(prev.cache_write_5m_tokens);
+    let cache_write_1h_tokens = u.cache_write_1h_tokens.or(prev.cache_write_1h_tokens);
     // A provider that reports a total of its own owns the number. Without
     // one the total is recomputed from the merged counters, and the cached
     // input tokens are added: a provider that reports them next to the
@@ -50,6 +52,8 @@ pub fn merge_usage(
         reasoning_tokens: u.reasoning_tokens.or(prev.reasoning_tokens),
         cache_read_tokens,
         cache_write_tokens,
+        cache_write_5m_tokens,
+        cache_write_1h_tokens,
         prompt_tokens_cost: u.prompt_tokens_cost.or(prev.prompt_tokens_cost),
         completion_tokens_cost: u.completion_tokens_cost.or(prev.completion_tokens_cost),
         total_cost: u.total_cost.or(prev.total_cost),

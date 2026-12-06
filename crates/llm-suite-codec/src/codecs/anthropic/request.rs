@@ -54,10 +54,14 @@ pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde
 
     // Per-request override wins over the profile-level decision,
     // including explicitly disabling caching for a caching profile.
-    let request_caching = request
-        .prompt_caching
-        .as_ref()
-        .map(|c| LlmPromptCaching { ttl: c.ttl.clone() });
+    // An override that only carries an OpenAI key/retention hint keeps the
+    // profile TTL: `ttl: None` means "not set", not "reset to default".
+    let request_caching = request.prompt_caching.as_ref().map(|c| LlmPromptCaching {
+        ttl: c
+            .ttl
+            .clone()
+            .or_else(|| profile.prompt_caching.as_ref().and_then(|p| p.ttl.clone())),
+    });
     let caching_config: Option<&LlmPromptCaching> = match &request.prompt_caching {
         Some(req) if !req.enabled => None,
         Some(_) => request_caching.as_ref(),
@@ -275,14 +279,13 @@ mod tests {
             }])
         );
 
-        // The first and the last message are marked: the stable prefix and
-        // the current turn. The API allows four breakpoints.
+        // Only the last message is marked: its breakpoint already covers the
+        // whole prefix, so a first-message breakpoint would be redundant.
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
         let last_blocks = messages.last().unwrap()["content"].as_array().unwrap();
         assert_eq!(last_blocks.last().unwrap()["cache_control"], control);
-        let first_blocks = messages[0]["content"].as_array().unwrap();
-        assert_eq!(first_blocks.last().unwrap()["cache_control"], control);
+        assert_eq!(messages[0]["content"][0].get("cache_control"), None);
         assert_eq!(messages[1]["content"][0].get("cache_control"), None);
     }
 
@@ -336,6 +339,8 @@ mod tests {
         req.prompt_caching = Some(LlmRequestCaching {
             enabled: true,
             ttl: Some("1h".to_string()),
+            key: None,
+            retention: None,
         });
         let body = build_body(&req, &profile()).expect("must build");
         let control = serde_json::json!({"type": "ephemeral", "ttl": "1h"});
@@ -358,6 +363,8 @@ mod tests {
         req.prompt_caching = Some(LlmRequestCaching {
             enabled: false,
             ttl: None,
+            key: None,
+            retention: None,
         });
         let mut caching_profile = profile();
         caching_profile.prompt_caching = Some(LlmPromptCaching { ttl: None });
@@ -381,6 +388,8 @@ mod tests {
         req.prompt_caching = Some(LlmRequestCaching {
             enabled: true,
             ttl: Some("5m".to_string()),
+            key: None,
+            retention: None,
         });
         let mut caching_profile = profile();
         caching_profile.prompt_caching = Some(LlmPromptCaching {
@@ -389,6 +398,84 @@ mod tests {
         let body = build_body(&req, &caching_profile).expect("must build");
         let control = serde_json::json!({"type": "ephemeral", "ttl": "5m"});
         assert_eq!(body["system"][0]["cache_control"], control);
+    }
+
+    #[test]
+    fn request_override_without_ttl_inherits_profile_ttl() {
+        let mut req = request(
+            vec![
+                msg(MessageRole::System, "You are a helper"),
+                msg(MessageRole::User, "Hi"),
+            ],
+            None,
+        );
+        // A key-only override (typical for OpenAI) must not reset the
+        // Anthropic profile TTL.
+        req.prompt_caching = Some(LlmRequestCaching {
+            enabled: true,
+            ttl: None,
+            key: Some("conv-42".to_string()),
+            retention: None,
+        });
+        let mut caching_profile = profile();
+        caching_profile.prompt_caching = Some(LlmPromptCaching {
+            ttl: Some("1h".to_string()),
+        });
+        let body = build_body(&req, &caching_profile).expect("must build");
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            serde_json::json!({"type": "ephemeral", "ttl": "1h"})
+        );
+    }
+
+    #[test]
+    fn tool_breakpoint_can_be_disabled_by_compat() {
+        let mut req = request(
+            vec![
+                msg(MessageRole::System, "You are a helper"),
+                msg(MessageRole::User, "Hi"),
+            ],
+            None,
+        );
+        req.tools = Some(vec![llm_suite_types::tool::Tool {
+            name: "get_weather".to_string(),
+            description: "weather lookup".to_string(),
+            parameters: None,
+        }]);
+        let mut caching_profile = profile();
+        caching_profile.prompt_caching = Some(LlmPromptCaching { ttl: None });
+        caching_profile.compat = Some(llm_suite_types::llm::ProviderCompat {
+            supports_cache_control_on_tools: Some(false),
+            ..Default::default()
+        });
+        let body = build_body(&req, &caching_profile).expect("must build");
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            body["messages"].as_array().unwrap().last().unwrap()["content"][0]["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
+    }
+
+    #[test]
+    fn system_block_array_gets_the_breakpoint() {
+        let mut req = request(vec![msg(MessageRole::User, "Hi")], None);
+        req.parameters = Some(serde_json::json!({
+            "system": [
+                {"type": "text", "text": "You are a helper"},
+                {"type": "text", "text": "Extra rules"}
+            ]
+        }));
+        let mut caching_profile = profile();
+        caching_profile.prompt_caching = Some(LlmPromptCaching { ttl: None });
+        let body = build_body(&req, &caching_profile).expect("must build");
+        assert_eq!(
+            body["system"].as_array().unwrap().last().unwrap()["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
     }
 
     #[test]
