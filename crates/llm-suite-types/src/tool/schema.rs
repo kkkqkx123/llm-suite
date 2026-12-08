@@ -11,7 +11,11 @@ use std::collections::BTreeMap;
 pub struct ToolPropertySchema {
     #[serde(rename = "$ref", skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<String>,
-    #[serde(rename = "type")]
+    /// An empty value means unconstrained: the property accepts any JSON
+    /// value and the `type` keyword is omitted on the wire. This represents
+    /// shapes the framework cannot express (unions, composites, unknown
+    /// types) without forging a concrete type the provider would believe.
+    #[serde(rename = "type", default, skip_serializing_if = "String::is_empty")]
     pub property_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -89,4 +93,33 @@ pub struct ToolParametersSchema {
     pub properties: BTreeMap<String, ToolPropertySchema>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unconstrained_property_omits_the_type_keyword() {
+        let value = serde_json::to_value(ToolPropertySchema::typed("")).expect("must serialize");
+        assert!(
+            value.get("type").is_none(),
+            "empty type must be omitted: {value}"
+        );
+    }
+
+    #[test]
+    fn a_concrete_property_keeps_the_type_keyword() {
+        let value =
+            serde_json::to_value(ToolPropertySchema::typed("string")).expect("must serialize");
+        assert_eq!(value["type"], serde_json::json!("string"));
+    }
+
+    #[test]
+    fn an_unconstrained_property_round_trips() {
+        let original = ToolPropertySchema::typed("");
+        let json = serde_json::to_string(&original).expect("must serialize");
+        let parsed: ToolPropertySchema = serde_json::from_str(&json).expect("must deserialize");
+        assert_eq!(parsed, original);
+    }
 }
