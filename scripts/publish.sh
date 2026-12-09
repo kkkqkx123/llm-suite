@@ -6,18 +6,21 @@ if [[ "${1:-}" == "--dry-run" ]]; then
     DRY_RUN=true
 fi
 
+# Ordered so every crate is published after the crates it depends on.
 CRATES=(
     "crates/llm-suite-types"
     "crates/llm-suite-common"
-    "crates/llm-suite-auth"
     "crates/llm-suite-proxy"
     "crates/llm-suite-token"
     "crates/llm-suite-message"
     "crates/llm-suite-tool-call"
     "crates/llm-suite-codec"
+    "crates/llm-suite-auth"
     "crates/llm-suite-embedding"
-    "crates/llm-suite-chat-basic"
     "crates/llm-suite-rerank"
+    "crates/llm-suite-images"
+    "crates/llm-suite-decision"
+    "crates/llm-suite-discovery"
     "crates/llm-suite-client"
     "crates/llm-suite-config"
     "crates/llm-suite-gateway"
