@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use crate::codecs::helpers::{block_name, native_block};
 use crate::error::LlmResult;
-use llm_suite_types::message::{Message, MessageContent, MessageContentValue, MessageRole};
+use llm_suite_types::message::{
+    CarriedMedia, Message, MessageContent, MessageContentValue, MessageRole,
+};
 
 /// The media type a document falls back to when its name says nothing.
 const DOCUMENT_MEDIA_TYPE: &str = "application/pdf";
@@ -242,8 +244,9 @@ fn convert_parts(
                             .map(String::as_str);
                         // A function response has one text channel (the
                         // response object) and a media channel (the
-                        // parts); the text of the blocks joins the text.
-                        let text = tool_result.fallback_text();
+                        // parts). Every non-text block rides the media
+                        // channel, so the text carries no note about them.
+                        let text = tool_result.text_with_carried_media(CarriedMedia::All);
                         let media = tool_result
                             .blocks
                             .as_deref()

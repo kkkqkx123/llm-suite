@@ -351,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_block_becomes_a_tool_message_without_error_flag() {
+    fn a_failed_tool_result_is_marked_in_its_text_not_in_a_field() {
         let codec = OpenaiChatCodec::new();
         let mut req = request_with_format(ToolCallProtocol::Native);
         req.messages.push(rich_tool_msg());
@@ -362,7 +362,9 @@ mod tests {
             .find(|m| m["role"] == serde_json::json!("tool"))
             .expect("tool message present");
         assert_eq!(tool_msg["tool_call_id"], "call_1");
-        assert_eq!(tool_msg["content"], "sunny");
+        // Chat Completions carries no error flag on a tool message, so the
+        // failure is announced in the body, where truncation cannot remove it.
+        assert_eq!(tool_msg["content"], "ERROR: sunny");
         assert!(
             tool_msg.get("is_error").is_none(),
             "Chat Completions tool messages carry no error flag"

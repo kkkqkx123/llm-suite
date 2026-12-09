@@ -2,6 +2,22 @@ use serde::{Deserialize, Serialize};
 
 use super::generation::LlmMaxTokenField;
 
+/// How a codec carries an image that a tool returned inside its result.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolResultImages {
+    /// Lift the image into a `user` message that follows the tool message.
+    ///
+    /// Chat Completions has no image part on a `tool` message, but every
+    /// OpenAI-compatible endpoint accepts one in the next `user` turn, so the
+    /// observation survives without changing the tool-result protocol.
+    #[default]
+    FollowupUser,
+    /// Keep tool messages text-only and tell the model that the image was
+    /// withheld. The escape hatch for endpoints that reject images outright.
+    TextOnly,
+}
+
 /// Narrow compatibility surface a codec actually branches on.
 ///
 /// Every field is `Option`: `None` means "no opinion, use the codec
@@ -13,7 +29,8 @@ use super::generation::LlmMaxTokenField;
 /// markers), `supports_mid_convo_system_messages` (OpenAI Chat system
 /// placement), `supports_long_cache_retention` (Anthropic cache ttl),
 /// `supports_cache_control_on_tools` (Anthropic tool breakpoints),
-/// `max_tokens_field` (OpenAI Chat output-limit field via generation).
+/// `max_tokens_field` (OpenAI Chat output-limit field via generation),
+/// `tool_result_images` (OpenAI Chat tool-result images).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ProviderCompat {
     /// Whether the OpenAI Chat wire format may send the `developer` role.
@@ -42,6 +59,10 @@ pub struct ProviderCompat {
     /// set; compat only supplies the profile-wide default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens_field: Option<LlmMaxTokenField>,
+    /// How the OpenAI Chat codec delivers an image that a tool returned.
+    /// `None` follows the default (lift it into a following `user` message).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_result_images: Option<ToolResultImages>,
 }
 
 impl ProviderCompat {
@@ -65,6 +86,9 @@ impl ProviderCompat {
         if over.max_tokens_field.is_some() {
             self.max_tokens_field = over.max_tokens_field;
         }
+        if over.tool_result_images.is_some() {
+            self.tool_result_images = over.tool_result_images;
+        }
     }
 
     /// True when no compat opinion is expressed at all.
@@ -75,6 +99,7 @@ impl ProviderCompat {
             && self.supports_long_cache_retention.is_none()
             && self.supports_cache_control_on_tools.is_none()
             && self.max_tokens_field.is_none()
+            && self.tool_result_images.is_none()
     }
 
     /// Narrow heuristic for OpenAI-compatible endpoints.
@@ -151,6 +176,37 @@ mod tests {
         assert_eq!(
             base.max_tokens_field,
             Some(LlmMaxTokenField::MaxCompletionTokens)
+        );
+    }
+
+    #[test]
+    fn tool_result_images_default_to_a_followup_message() {
+        assert_eq!(
+            ProviderCompat::default().tool_result_images,
+            None,
+            "an absent opinion is not an opinion"
+        );
+        assert_eq!(
+            ToolResultImages::default(),
+            ToolResultImages::FollowupUser
+        );
+    }
+
+    #[test]
+    fn merge_keeps_the_overlay_tool_result_images() {
+        let mut base = ProviderCompat {
+            tool_result_images: Some(ToolResultImages::TextOnly),
+            ..Default::default()
+        };
+        assert!(!base.is_empty());
+        let over = ProviderCompat {
+            tool_result_images: Some(ToolResultImages::FollowupUser),
+            ..Default::default()
+        };
+        base.merge_over(&over);
+        assert_eq!(
+            base.tool_result_images,
+            Some(ToolResultImages::FollowupUser)
         );
     }
 

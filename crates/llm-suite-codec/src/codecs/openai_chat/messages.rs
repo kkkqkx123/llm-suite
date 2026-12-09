@@ -2,10 +2,29 @@
 
 use crate::codecs::helpers::native_block;
 use crate::error::{LlmError, LlmResult};
-use llm_suite_types::message::{Message, MessageContent, MessageContentValue, MessageRole};
+use llm_suite_types::llm::ToolResultImages;
+use llm_suite_types::message::{
+    CarriedMedia, ImageUrlContent, Message, MessageContent, MessageContentValue, MessageRole,
+};
 
 /// The audio containers the Chat Completions API accepts.
 const CHAT_AUDIO_FORMATS: [&str; 2] = ["wav", "mp3"];
+
+/// A failed tool call is announced in the body of its message.
+///
+/// Chat Completions has no `is_error` field on a `tool` message, so the marker
+/// is the only thing that survives truncation, localization or a model reading
+/// the transcript back. Matches what the Anthropic and Gemini codecs get for
+/// free from their protocols.
+const TOOL_ERROR_PREFIX: &str = "ERROR: ";
+
+/// A tool body is never empty: some gateways reject an empty `content`, and an
+/// empty string tells the model nothing about why.
+const EMPTY_TOOL_BODY: &str = "(the tool returned no text)";
+
+/// Leads an image that was lifted out of a tool message, so the model can tie
+/// the picture to the call it answers.
+const LIFTED_IMAGE_NOTE: &str = "Image returned by the tool call above.";
 
 /// Convert internal messages into OpenAI Chat Completions `messages`,
 /// naming system messages with `system_role`.
@@ -20,9 +39,14 @@ const CHAT_AUDIO_FORMATS: [&str; 2] = ["wav", "mp3"];
 /// The role name is a deployment decision carried by the profile compat
 /// (`supports_developer_role`): older gateways only know `system`, newer
 /// ones expect `developer`. Every other role maps the same either way.
+///
+/// `tool_result_images` decides what happens to an image a tool returned: a
+/// `tool` message cannot carry one, so it is either lifted into the `user`
+/// message that follows or reported as withheld.
 pub fn convert_openai_messages_with_system_role(
     messages: &[Message],
     system_role: &str,
+    tool_result_images: ToolResultImages,
 ) -> LlmResult<Vec<serde_json::Value>> {
     let mut out: Vec<serde_json::Value> = Vec::new();
 
@@ -58,7 +82,16 @@ pub fn convert_openai_messages_with_system_role(
         let mut entry = match &msg.content {
             MessageContentValue::Text(text) => {
                 has_content = true;
-                serde_json::json!({"role": role, "content": text})
+                // A plain-text tool result has no `ToolResult` block, so the
+                // failure flag travels only on the message metadata.
+                if msg.role == MessageRole::Tool {
+                    serde_json::json!({
+                        "role": role,
+                        "content": tool_body(text, message_is_error(msg)),
+                    })
+                } else {
+                    serde_json::json!({"role": role, "content": text})
+                }
             }
             MessageContentValue::Rich(blocks) => {
                 let mut content: Vec<serde_json::Value> = Vec::new();
@@ -192,11 +225,26 @@ pub fn convert_openai_messages_with_system_role(
                                         .to_string(),
                                 ));
                             }
+                            // A `tool` message cannot carry an image, but the
+                            // `user` message that follows it can. Lifting the
+                            // picture there keeps a screenshot-taking tool
+                            // visible to the model instead of leaving it with
+                            // a summary of an observation it never received.
+                            let lifted = lifted_image_messages(tool_result, tool_result_images);
+                            let text = if lifted.is_empty() {
+                                tool_result.fallback_text()
+                            } else {
+                                // The images are about to arrive, so the body
+                                // must not claim they were withheld.
+                                tool_result.text_with_carried_media(CarriedMedia::Images)
+                            };
+                            let is_error = tool_result.is_error == Some(true);
                             tool_result_entries.push(serde_json::json!({
                                 "role": "tool",
-                                "content": tool_result.fallback_text(),
+                                "content": tool_body(&text, is_error),
                                 "tool_call_id": call_id,
                             }));
+                            tool_result_entries.extend(lifted);
                         }
                         MessageContent::Thinking { thinking, .. } => {
                             has_content = true;
@@ -240,6 +288,79 @@ pub fn convert_openai_messages_with_system_role(
     }
 
     Ok(out)
+}
+
+/// The body of a `tool` message: never empty, and marked when the call failed.
+fn tool_body(text: &str, is_error: bool) -> String {
+    let text = if text.is_empty() {
+        EMPTY_TOOL_BODY
+    } else {
+        text
+    };
+    if is_error && !text.starts_with(TOOL_ERROR_PREFIX) {
+        format!("{TOOL_ERROR_PREFIX}{text}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Whether the message carries the framework's failure flag.
+fn message_is_error(msg: &Message) -> bool {
+    msg.metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("is_error"))
+        .and_then(|flag| flag.as_bool())
+        .unwrap_or(false)
+}
+
+/// The `user` messages that carry the images a tool result returned.
+///
+/// Empty when the profile keeps tool results text-only, or when the result
+/// holds no image the Chat protocol can address: the block then stays a note
+/// in the tool message, so the model still learns that the picture exists.
+fn lifted_image_messages(
+    tool_result: &llm_suite_types::message::ToolResultContent,
+    tool_result_images: ToolResultImages,
+) -> Vec<serde_json::Value> {
+    if tool_result_images == ToolResultImages::TextOnly {
+        return Vec::new();
+    }
+    let Some(blocks) = &tool_result.blocks else {
+        return Vec::new();
+    };
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            MessageContent::ImageUrl { image_url } => lifted_image_part(image_url).map(|part| {
+                serde_json::json!({
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": LIFTED_IMAGE_NOTE},
+                        part,
+                    ],
+                })
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The Chat image part for a tool-returned image, when it has one.
+///
+/// Chat addresses images by URL only, so a Files-API reference cannot be
+/// lifted; the caller answers that case with a note instead of a picture.
+fn lifted_image_part(image_url: &ImageUrlContent) -> Option<serde_json::Value> {
+    if image_url.file_id.is_some() {
+        return None;
+    }
+    let mut part = serde_json::json!({
+        "type": "image_url",
+        "image_url": {"url": image_url.url},
+    });
+    if let Some(detail) = image_url.detail {
+        part["image_url"]["detail"] = serde_json::json!(detail);
+    }
+    Some(part)
 }
 
 #[cfg(test)]
@@ -295,7 +416,7 @@ mod tests {
         super::super::validate::validate_openai_chat_messages(&request)
             .expect("a rich tool result must not be rejected");
 
-        let converted = convert_openai_messages_with_system_role(&request.messages, "system")
+        let converted = convert_openai_messages_with_system_role(&request.messages, "system", ToolResultImages::FollowupUser)
             .expect("conversion must succeed");
         let tool_message = converted
             .iter()
@@ -326,7 +447,7 @@ mod tests {
             metadata: None,
         };
 
-        let converted = convert_openai_messages_with_system_role(&[tool], "system")
+        let converted = convert_openai_messages_with_system_role(&[tool], "system", ToolResultImages::FollowupUser)
             .expect("conversion must succeed");
         let tool_message = converted
             .iter()
@@ -361,7 +482,7 @@ mod tests {
             metadata: None,
         };
 
-        let err = convert_openai_messages_with_system_role(&[tool], "system")
+        let err = convert_openai_messages_with_system_role(&[tool], "system", ToolResultImages::FollowupUser)
             .expect_err("a tool message without a call id cannot be correlated");
         assert!(format!("{err}").contains("call"), "{err}");
     }
@@ -414,7 +535,7 @@ mod tests {
             metadata: None,
         };
 
-        let out = convert_openai_messages_with_system_role(&[assistant, tool], "system")
+        let out = convert_openai_messages_with_system_role(&[assistant, tool], "system", ToolResultImages::FollowupUser)
             .expect("conversion must succeed");
 
         // Assistant message must carry tool_calls and must NOT contain any
@@ -459,7 +580,7 @@ mod tests {
             metadata: None,
         };
         let out =
-            convert_openai_messages_with_system_role(&[user], "system").expect("must convert");
+            convert_openai_messages_with_system_role(&[user], "system", ToolResultImages::FollowupUser).expect("must convert");
         let part = &out[0]["content"][0];
         assert_eq!(part["type"], serde_json::json!("input_audio"));
         assert_eq!(part["input_audio"]["format"], serde_json::json!("wav"));
@@ -485,7 +606,7 @@ mod tests {
             thinking_signature: None,
             metadata: None,
         };
-        let err = convert_openai_messages_with_system_role(&[user], "system")
+        let err = convert_openai_messages_with_system_role(&[user], "system", ToolResultImages::FollowupUser)
             .expect_err("only wav and mp3 are accepted");
         assert!(format!("{err}").contains("mp3"), "{err}");
     }
@@ -510,7 +631,7 @@ mod tests {
             thinking_signature: None,
             metadata: None,
         };
-        let err = convert_openai_messages_with_system_role(&[user], "system")
+        let err = convert_openai_messages_with_system_role(&[user], "system", ToolResultImages::FollowupUser)
             .expect_err("chat has no image file id");
         assert!(format!("{err}").contains("file"), "{err}");
     }
@@ -540,7 +661,7 @@ mod tests {
             thinking_signature: None,
             metadata: None,
         };
-        let out = convert_openai_messages_with_system_role(&[base64_user], "system")
+        let out = convert_openai_messages_with_system_role(&[base64_user], "system", ToolResultImages::FollowupUser)
             .expect("must convert");
         let part = &out[0]["content"][0];
         assert_eq!(part["type"], serde_json::json!("file"));
@@ -570,7 +691,7 @@ mod tests {
             metadata: None,
         };
         let out =
-            convert_openai_messages_with_system_role(&[id_user], "system").expect("must convert");
+            convert_openai_messages_with_system_role(&[id_user], "system", ToolResultImages::FollowupUser).expect("must convert");
         assert_eq!(
             out[0]["content"][0]["file"]["file_id"],
             serde_json::json!("file_1")
@@ -601,7 +722,7 @@ mod tests {
             thinking_signature: None,
             metadata: None,
         };
-        let err = convert_openai_messages_with_system_role(&[user], "system")
+        let err = convert_openai_messages_with_system_role(&[user], "system", ToolResultImages::FollowupUser)
             .expect_err("no URL form on chat file parts");
         assert!(format!("{err}").contains("file_id"), "{err}");
     }
@@ -627,7 +748,7 @@ mod tests {
             metadata: None,
         };
         let out =
-            convert_openai_messages_with_system_role(&[user], "system").expect("must convert");
+            convert_openai_messages_with_system_role(&[user], "system", ToolResultImages::FollowupUser).expect("must convert");
         assert_eq!(
             out[0]["content"][0]["image_url"]["detail"],
             serde_json::json!("high")
@@ -661,11 +782,11 @@ mod tests {
             metadata: None,
         };
         let renamed =
-            convert_openai_messages_with_system_role(&[system.clone(), user.clone()], "developer")
+            convert_openai_messages_with_system_role(&[system.clone(), user.clone()], "developer", ToolResultImages::FollowupUser)
                 .expect("must convert");
         assert_eq!(renamed[0]["role"], serde_json::json!("developer"));
         assert_eq!(renamed[1]["role"], serde_json::json!("user"));
-        let kept = convert_openai_messages_with_system_role(&[system, user], "system")
+        let kept = convert_openai_messages_with_system_role(&[system, user], "system", ToolResultImages::FollowupUser)
             .expect("must convert");
         assert_eq!(kept[0]["role"], serde_json::json!("system"));
     }

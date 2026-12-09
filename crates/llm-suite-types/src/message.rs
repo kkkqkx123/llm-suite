@@ -96,27 +96,75 @@ impl ToolResultContent {
     /// The text a codec should fall back to: the rich blocks flattened to
     /// text, or the plain-text content.
     ///
-    /// A result whose blocks carry no text at all (a tool that returned an
-    /// image only) still has its plain-text content; the fallback never
-    /// degrades a result into an empty string.
+    /// A block that has no text form is reported instead of being dropped. A
+    /// codec that cannot carry a screenshot has to say so, or a computer-use
+    /// agent keeps acting on a screen it never received while every layer
+    /// reports success.
     pub fn fallback_text(&self) -> String {
-        match &self.blocks {
-            None => self.content.clone(),
-            Some(blocks) => {
-                let text = blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        MessageContent::Text { text } => Some(text.clone()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if text.is_empty() {
-                    self.content.clone()
-                } else {
-                    text
+        self.text_with_carried_media(CarriedMedia::None)
+    }
+
+    /// The text for a codec that renders some of the result's media in a
+    /// channel of its own.
+    ///
+    /// The blocks the caller carries are left out rather than reported as
+    /// withheld: the model is about to receive them, and a note claiming
+    /// otherwise would contradict the very next part of the request. Media
+    /// that is still withheld keeps its note.
+    pub fn text_with_carried_media(&self, carried: CarriedMedia) -> String {
+        self.flatten(|block| {
+            let forwarded = match block {
+                MessageContent::ImageUrl { image_url } => match carried {
+                    CarriedMedia::None => false,
+                    // A Files-API reference has no image form on most wires,
+                    // so an image is only carried when it has a location.
+                    CarriedMedia::Images => image_url.file_id.is_none(),
+                    CarriedMedia::All => true,
+                },
+                _ => carried == CarriedMedia::All,
+            };
+            if forwarded {
+                String::new()
+            } else {
+                withheld_media_note(block)
+            }
+        })
+    }
+
+    /// Join the result's text blocks, standing in a sentence for every block
+    /// the caller cannot carry.
+    ///
+    /// The plain-text content leads when the blocks carry no text of their
+    /// own, so a summary the tool wrote is never replaced by the note. The
+    /// result only degrades to an empty string when it carried nothing at all.
+    fn flatten(&self, note_for: impl Fn(&MessageContent) -> String) -> String {
+        let Some(blocks) = &self.blocks else {
+            return self.content.clone();
+        };
+        let mut parts: Vec<String> = Vec::with_capacity(blocks.len() + 1);
+        let mut carries_text = false;
+        for block in blocks {
+            match block {
+                MessageContent::Text { text } => {
+                    carries_text |= !text.is_empty();
+                    parts.push(text.clone());
+                }
+                other => {
+                    let note = note_for(other);
+                    if !note.is_empty() {
+                        parts.push(note);
+                    }
                 }
             }
+        }
+        if !carries_text && !self.content.is_empty() {
+            parts.insert(0, self.content.clone());
+        }
+        let joined = parts.join("\n");
+        if joined.trim().is_empty() {
+            self.content.clone()
+        } else {
+            joined
         }
     }
 
@@ -137,6 +185,48 @@ impl ToolResultContent {
         } else {
             Some(self.content.as_str())
         }
+    }
+}
+
+/// Which of a tool result's non-text blocks a codec renders itself.
+///
+/// A codec answers this before it asks for the result's text: the text must
+/// not report as withheld the very blocks the request is about to carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarriedMedia {
+    /// Nothing is carried; every block without a text form is reported.
+    None,
+    /// Images with a URL are carried in a channel of their own.
+    Images,
+    /// Every block is carried the way the wire format allows.
+    All,
+}
+
+/// One sentence standing in for a block a codec cannot carry.
+///
+/// Written as a sentence rather than a `[image]` marker on purpose: the model
+/// has to understand that the observation is missing, so it can switch to a
+/// text route instead of treating the marker as the observation. Blocks that
+/// are structure rather than payload (thinking, a nested call) carry nothing
+/// worth reporting and stay silent.
+fn withheld_media_note(block: &MessageContent) -> String {
+    match block {
+        MessageContent::ImageUrl { .. } => {
+            "This tool returned an image, but the current provider cannot carry images inside a \
+             tool result. The image was not delivered."
+                .to_string()
+        }
+        MessageContent::FileInput { .. } => {
+            "This tool returned a file, but the current provider cannot carry files inside a tool \
+             result. The file was not delivered."
+                .to_string()
+        }
+        MessageContent::InputAudio { .. } => {
+            "This tool returned audio, but the current provider cannot carry audio inside a tool \
+             result. The audio was not delivered."
+                .to_string()
+        }
+        _ => String::new(),
     }
 }
 
@@ -500,7 +590,8 @@ mod tests {
         assert_eq!(parsed, value);
     }
 
-    /// A tool result whose blocks carry no text still has its content.
+    /// A tool result whose blocks carry no text keeps its content, and says
+    /// what the codec could not carry.
     #[test]
     fn a_media_only_tool_result_keeps_its_text() {
         let result = ToolResultContent {
@@ -515,7 +606,14 @@ mod tests {
             }]),
             is_error: None,
         };
-        assert_eq!(result.fallback_text(), "attached");
+        let text = result.fallback_text();
+        assert!(text.starts_with("attached"), "{text}");
+        assert!(text.contains("was not delivered"), "{text}");
+        // A codec that carries the image itself must not claim it is missing.
+        assert_eq!(
+            result.text_with_carried_media(CarriedMedia::Images),
+            "attached"
+        );
     }
 
     /// The plain text of a result leads the rich blocks, unless the blocks
