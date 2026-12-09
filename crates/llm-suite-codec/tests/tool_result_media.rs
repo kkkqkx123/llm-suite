@@ -9,9 +9,7 @@
 use llm_suite_codec::{
     AnthropicCodec, GeminiNativeCodec, LlmCodec, OpenaiChatCodec, OpenaiResponseCodec,
 };
-use llm_suite_types::llm::{
-    LlmFormat, LlmProfile, LlmRequest, ProviderCompat, ToolResultImages,
-};
+use llm_suite_types::llm::{LlmFormat, LlmProfile, LlmRequest, ProviderCompat, ToolResultImages};
 use llm_suite_types::message::{
     ImageUrlContent, LlmFunctionCall, LlmToolCall, Message, MessageContent, MessageContentValue,
     MessageRole, ToolResultContent,
@@ -150,7 +148,11 @@ fn base_request() -> LlmRequest {
     }
 }
 
-fn body_of(codec: &Arc<dyn LlmCodec>, profile: &LlmProfile, request: &LlmRequest) -> serde_json::Value {
+fn body_of(
+    codec: &Arc<dyn LlmCodec>,
+    profile: &LlmProfile,
+    request: &LlmRequest,
+) -> serde_json::Value {
     let built = codec
         .build_request(request, profile)
         .expect("the request must build");
@@ -160,7 +162,12 @@ fn body_of(codec: &Arc<dyn LlmCodec>, profile: &LlmProfile, request: &LlmRequest
 
 /// Every codec that is handed a screenshot must either forward it or admit
 /// that it did not. Returns the wire body for further assertions.
-fn assert_media_visible(name: &str, codec: &Arc<dyn LlmCodec>, profile: &LlmProfile, request: &LlmRequest) -> serde_json::Value {
+fn assert_media_visible(
+    name: &str,
+    codec: &Arc<dyn LlmCodec>,
+    profile: &LlmProfile,
+    request: &LlmRequest,
+) -> serde_json::Value {
     let body = body_of(codec, profile, request);
     let wire = body.to_string();
     let forwards_image = wire.contains("image_url")

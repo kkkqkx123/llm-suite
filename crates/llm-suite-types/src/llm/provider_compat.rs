@@ -186,10 +186,7 @@ mod tests {
             None,
             "an absent opinion is not an opinion"
         );
-        assert_eq!(
-            ToolResultImages::default(),
-            ToolResultImages::FollowupUser
-        );
+        assert_eq!(ToolResultImages::default(), ToolResultImages::FollowupUser);
     }
 
     #[test]
