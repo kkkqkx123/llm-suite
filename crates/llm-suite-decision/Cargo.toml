@@ -24,7 +24,7 @@ thiserror = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["fs"] }
 tracing = { workspace = true }
-base64 = "0.22"
+base64 = { workspace = true }
 uuid = { workspace = true }
 regex = { workspace = true }
 url = { workspace = true }
