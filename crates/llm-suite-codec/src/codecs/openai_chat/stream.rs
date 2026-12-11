@@ -75,6 +75,29 @@ pub fn parse_openai_stream_chunk(data: &str) -> LlmResult<Vec<MessageStreamEvent
                     },
                 ));
             }
+            // Audio output arrives as an incremental base64 fragment on
+            // `delta.audio`. Chat's audio delta is PCM16, so the format name is
+            // fixed; the provider's `id` becomes the grouping key.
+            if let Some(audio) = delta.get("audio") {
+                if let Some(data) = audio.get("data").and_then(|v| v.as_str()) {
+                    events.push(MessageStreamEvent::Audio(
+                        llm_suite_types::llm::MessageStreamAudio {
+                            data: data.to_string(),
+                            format: audio
+                                .get("format")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("pcm")
+                                .to_string(),
+                            item_id: audio.get("id").and_then(|v| v.as_str()).map(String::from),
+                            output_index: 0,
+                            transcript: audio
+                                .get("transcript")
+                                .and_then(|v| v.as_str())
+                                .map(String::from),
+                        },
+                    ));
+                }
+            }
             // Emit one ToolCallDelta per tool call so parallel calls packed
             // into a single delta array are all forwarded (previously only the
             // first was kept).
@@ -143,6 +166,24 @@ pub fn parse_openai_stream_chunk(data: &str) -> LlmResult<Vec<MessageStreamEvent
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_delta_is_forwarded_as_an_audio_event() {
+        let chunk = r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"audio":{"id":"audio-1","data":"UklGRg==","transcript":"hi"}},"finish_reason":null}]}"#;
+        let events = parse_openai_stream_chunk(chunk).expect("chunk must parse");
+        let audio = events
+            .iter()
+            .find_map(|e| match e {
+                MessageStreamEvent::Audio(a) => Some(a),
+                _ => None,
+            })
+            .expect("the audio delta must be forwarded");
+        assert_eq!(audio.data, "UklGRg==");
+        assert_eq!(audio.format, "pcm");
+        assert_eq!(audio.item_id.as_deref(), Some("audio-1"));
+        assert_eq!(audio.transcript.as_deref(), Some("hi"));
+        assert_eq!(audio.output_index, 0);
+    }
 
     #[test]
     fn stream_usage_chunk_is_extracted() {

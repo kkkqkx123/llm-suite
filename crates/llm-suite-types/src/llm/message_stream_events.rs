@@ -20,6 +20,10 @@ pub enum MessageStreamEventType {
     Usage,
     ToolCallDelta,
     Annotation,
+    /// Incremental audio output (OpenAI Chat `delta.audio` / Responses
+    /// `output_audio.delta`). Carries a base64 fragment so no binary type is
+    /// needed in this crate.
+    Audio,
 }
 
 // Event payloads are plain serde DTOs deserialized once per stream item, so
@@ -45,6 +49,7 @@ pub enum MessageStreamEvent {
     Usage(MessageStreamUsage),
     ToolCallDelta(MessageStreamToolCallDelta),
     Annotation(MessageStreamAnnotation),
+    Audio(MessageStreamAudio),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -222,10 +227,53 @@ pub struct MessageStreamToolCallDelta {
     pub is_snapshot: bool,
 }
 
+/// One incremental audio-output fragment.
+///
+/// Mirrors `OutputAudioContent` from the non-streaming message model (base64
+/// data + string format name) so no `bytes`/`base64` dependency leaks into
+/// this crate. The fragment boundary is decided by the provider and is not a
+/// playback frame; hosts concatenate `data` fragments sharing an `item_id`
+/// before decoding.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessageStreamAudio {
+    /// Base64-encoded audio bytes for this fragment.
+    pub data: String,
+    /// Container/codec name (`pcm`, `wav`, `mp3`, …).
+    pub format: String,
+    /// Output item this fragment belongs to; stable across fragments so hosts
+    /// can group them. Absent for formats without an item id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    /// Index of the output item (Responses' `output_index`; 0 where absent).
+    #[serde(default)]
+    pub output_index: u32,
+    /// Transcript aligned with this fragment, when the provider supplies one
+    /// on the same event. Providers that emit transcripts separately send a
+    /// normal `Text` event instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+}
+
 /// Metadata key holding the sources of a grounded answer (web-search
 /// citations, file citations). Every format reports them under this key so
 /// the sources are reachable the same way regardless of the provider.
 pub const ANNOTATIONS_KEY: &str = "annotations";
+
+/// Metadata key set on a streamed turn that recovered part of its answer from
+/// the authoritative terminal snapshot instead of receiving it as deltas.
+/// Such a turn consumed tokens whose intermediate output the socket never
+/// delivered; the flag makes that (otherwise invisible) cost observable.
+pub const WS_REPLAYED_KEY: &str = "ws.replayed";
+
+/// Metadata key set on a turn that only pre-warmed request state
+/// (`WsConversation::generate == false`). Warm-up consumes tokens but emits no
+/// user-visible output, so hosts need the flag to account for it.
+pub const WS_WARMUP_KEY: &str = "ws.warmup";
+
+/// Metadata key set when a turn was cancelled locally without a confirmed
+/// server-side stop. The server may keep generating (and billing) after the
+/// client detached.
+pub const WS_CANCEL_LOCAL_ONLY_KEY: &str = "ws.cancel_local_only";
 
 /// A source of a grounded answer, reported while the answer is streamed.
 ///

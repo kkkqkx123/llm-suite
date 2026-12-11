@@ -20,7 +20,7 @@ use crate::types::{
     TranscriptFormat, TranscriptionRequest, TranscriptionResult, TranscriptionWord,
 };
 use llm_suite_common::{build_multipart, MultipartPart};
-use llm_suite_types::AudioUsage;
+use llm_suite_types::{AudioSource, AudioUsage};
 
 /// The only response shape this provider serves.
 pub const FORMATS: [TranscriptFormat; 1] = [TranscriptFormat::Json];
@@ -87,17 +87,19 @@ impl ElevenLabsTranscriptionProvider {
         &self.config
     }
 
-    fn build_multipart(
+    /// Build the ordered form fields, shared by the in-memory and streaming
+    /// encoders so both produce byte-identical bodies.
+    fn build_parts(
         &self,
         request: &TranscriptionRequest,
-        audio: &[u8],
-    ) -> llm_suite_common::MultipartBody {
+        file_body: Vec<u8>,
+    ) -> Vec<MultipartPart> {
         let mut parts = vec![
             MultipartPart::file(
                 "file",
                 request.audio.filename_or_default(),
                 request.audio.media_type(),
-                audio.to_vec(),
+                file_body,
             ),
             MultipartPart::text(
                 "model_id",
@@ -110,6 +112,15 @@ impl ElevenLabsTranscriptionProvider {
         if request.diarization {
             parts.push(MultipartPart::text("diarize", "true"));
         }
+        parts
+    }
+
+    fn build_multipart(
+        &self,
+        request: &TranscriptionRequest,
+        audio: &[u8],
+    ) -> llm_suite_common::MultipartBody {
+        let parts = self.build_parts(request, audio.to_vec());
         build_multipart(&llm_suite_common::media::new_boundary(), &parts)
     }
 
@@ -161,13 +172,41 @@ impl TranscriptionProvider for ElevenLabsTranscriptionProvider {
                 "elevenlabs speech-to-text has no free-form prompt parameter".to_string(),
             ));
         }
-        let audio = llm_suite_common::media::read_audio(&request.audio).await?;
-        let body = self.build_multipart(request, &audio);
         let mut outgoing = self
             .client
-            .post(&self.config.base_url)
-            .header(reqwest::header::CONTENT_TYPE, &body.content_type)
-            .body(body.body);
+            .post(&self.config.base_url);
+        if let Some(streaming) = llm_suite_common::media::StreamingMultipart::should_stream(
+            &request.audio,
+        )?
+        .then(|| {
+            let AudioSource::Path { path } = &request.audio.source else {
+                return None;
+            };
+            let parts = self.build_parts(request, Vec::new());
+            let boundary = llm_suite_common::media::new_boundary();
+            Some((path.clone(), parts, boundary))
+        })
+        .flatten()
+        {
+            let (path, parts, boundary) = streaming;
+            let streaming = llm_suite_common::media::StreamingMultipart::new(
+                &boundary,
+                &parts,
+                path,
+                request.audio.format,
+            )
+            .await?;
+            outgoing = outgoing
+                .header(reqwest::header::CONTENT_TYPE, streaming.content_type())
+                .header(reqwest::header::CONTENT_LENGTH, streaming.content_length())
+                .body(streaming.into_body());
+        } else {
+            let audio = llm_suite_common::media::read_audio(&request.audio).await?;
+            let body = self.build_multipart(request, &audio);
+            outgoing = outgoing
+                .header(reqwest::header::CONTENT_TYPE, &body.content_type)
+                .body(body.body);
+        }
         if let Some(api_key) = self.config.api_key.as_deref() {
             outgoing = match self.config.api_key_header.as_deref() {
                 Some(header) => outgoing.header(header, api_key),

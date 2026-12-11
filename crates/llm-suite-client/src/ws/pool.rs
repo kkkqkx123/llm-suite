@@ -18,7 +18,7 @@ use llm_suite_codec::error::LlmResult;
 use llm_suite_codec::LlmCodec;
 use tokio::sync::Mutex;
 
-use super::connection::{WsConnectConfig, WsConnection};
+use super::connection::{WsConnectConfig, WsConnection, WsOptions};
 
 /// One pooled connection as reported to metrics.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +60,22 @@ impl WsPool {
         config: WsConnectConfig,
         codec: Arc<dyn LlmCodec>,
     ) -> LlmResult<Arc<WsConnection>> {
+        self.get_or_connect_with(key, config, codec, WsOptions::default())
+            .await
+    }
+
+    /// Same as [`WsPool::get_or_connect`] with explicit socket options.
+    ///
+    /// The options only matter when a socket is actually dialled; a pooled
+    /// connection keeps the policy it was opened with, which is why the TLS
+    /// policy is part of the pool key.
+    pub async fn get_or_connect_with(
+        &self,
+        key: &str,
+        config: WsConnectConfig,
+        codec: Arc<dyn LlmCodec>,
+        options: WsOptions,
+    ) -> LlmResult<Arc<WsConnection>> {
         let cell = self
             .connections
             .entry(key.to_string())
@@ -79,7 +95,7 @@ impl WsPool {
             existing.close();
         }
 
-        let connection = WsConnection::connect(&config, codec).await?;
+        let connection = WsConnection::connect_with(&config, codec, options).await?;
         *slot = Some(Arc::clone(&connection));
         Ok(connection)
     }

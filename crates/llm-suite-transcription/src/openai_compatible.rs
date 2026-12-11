@@ -18,6 +18,7 @@
 
 use async_trait::async_trait;
 use llm_suite_common::{build_multipart, MultipartBody, MultipartPart};
+use llm_suite_types::AudioSource;
 use serde::Deserialize;
 
 use crate::config::TranscriptionConfig;
@@ -185,18 +186,21 @@ impl OpenAiCompatibleTranscriptionProvider {
     /// Field order is fixed and asserted by the tests: `file` first (servers
     /// probe the extension), then the scalar knobs, then the repeated
     /// granularity fields, then `stream`.
-    fn build_multipart(
+    /// Builds the ordered form fields. Shared by the in-memory encoder and the
+    /// streaming encoder so both produce byte-identical bodies; `file_body` is
+    /// empty on the streaming path (the file stream supplies those bytes).
+    fn build_parts(
         &self,
         request: &TranscriptionRequest,
-        audio: &[u8],
+        file_body: Vec<u8>,
         stream: bool,
-    ) -> MultipartBody {
+    ) -> Vec<MultipartPart> {
         let mut parts = vec![
             MultipartPart::file(
                 "file",
                 request.audio.filename_or_default(),
                 request.audio.media_type(),
-                audio.to_vec(),
+                file_body,
             ),
             MultipartPart::text(
                 "model",
@@ -225,16 +229,23 @@ impl OpenAiCompatibleTranscriptionProvider {
         if stream {
             parts.push(MultipartPart::text("stream", "true"));
         }
+        parts
+    }
+
+    fn build_multipart(
+        &self,
+        request: &TranscriptionRequest,
+        audio: &[u8],
+        stream: bool,
+    ) -> MultipartBody {
+        let parts = self.build_parts(request, audio.to_vec(), stream);
         build_multipart(&llm_suite_common::media::new_boundary(), &parts)
     }
 
-    /// Sends a request and returns the open response.
-    async fn send(&self, body: &MultipartBody) -> Result<reqwest::Response> {
-        let mut outgoing = self
-            .client
-            .post(&self.config.base_url)
-            .header(reqwest::header::CONTENT_TYPE, &body.content_type)
-            .body(body.body.clone());
+    /// Applies auth, custom headers and query parameters to a POST builder.
+    /// Both the in-memory and streaming sends share this so credentials never
+    /// diverge between the two paths.
+    fn authorize(&self, mut outgoing: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         if let Some(api_key) = self.config.api_key.as_deref() {
             outgoing = match self.config.api_key_header.as_deref() {
                 // Azure and ElevenLabs name their own header; the value is
@@ -251,11 +262,62 @@ impl OpenAiCompatibleTranscriptionProvider {
         if !self.config.query_params.is_empty() {
             outgoing = outgoing.query(&self.config.query_params);
         }
+        outgoing
+    }
+
+    async fn send_prepared(&self, outgoing: reqwest::RequestBuilder) -> Result<reqwest::Response> {
         let response = outgoing.send().await.map_err(TranscriptionError::from)?;
         if !response.status().is_success() {
             return Err(llm_suite_common::provider_error_from_response(response).await);
         }
         Ok(response)
+    }
+
+    /// Sends an in-memory multipart body and returns the open response.
+    async fn send(&self, body: &MultipartBody) -> Result<reqwest::Response> {
+        let outgoing = self
+            .client
+            .post(&self.config.base_url)
+            .header(reqwest::header::CONTENT_TYPE, &body.content_type)
+            .body(body.body.clone());
+        self.send_prepared(self.authorize(outgoing)).await
+    }
+
+    /// Sends a large path-backed upload without ever holding the file in
+    /// memory. The exact `Content-Length` keeps gateways that reject chunked
+    /// multipart working, and lets an oversized upload be refused up front.
+    async fn send_streaming(
+        &self,
+        streaming: llm_suite_common::media::StreamingMultipart,
+    ) -> Result<reqwest::Response> {
+        let outgoing = self
+            .client
+            .post(&self.config.base_url)
+            .header(reqwest::header::CONTENT_TYPE, streaming.content_type())
+            .header(reqwest::header::CONTENT_LENGTH, streaming.content_length())
+            .body(streaming.into_body());
+        self.send_prepared(self.authorize(outgoing)).await
+    }
+
+    /// Prepare a streaming upload for `request`, if the audio is a large local
+    /// file. Small files and inline bytes return `None` so they take the
+    /// original, verified in-memory path.
+    async fn streaming_body(
+        &self,
+        request: &TranscriptionRequest,
+        stream: bool,
+    ) -> Result<Option<llm_suite_common::media::StreamingMultipart>> {
+        use llm_suite_common::media::StreamingMultipart;
+        if !StreamingMultipart::should_stream(&request.audio)? {
+            return Ok(None);
+        }
+        let AudioSource::Path { path } = &request.audio.source else {
+            return Ok(None);
+        };
+        let parts = self.build_parts(request, Vec::new(), stream);
+        let boundary = llm_suite_common::media::new_boundary();
+        let streaming = StreamingMultipart::new(&boundary, &parts, path, request.audio.format).await?;
+        Ok(Some(streaming))
     }
 
     /// Parses a finished response body according to the requested shape.
@@ -372,9 +434,13 @@ impl TranscriptionProvider for OpenAiCompatibleTranscriptionProvider {
                 request.format
             )));
         }
-        let audio = llm_suite_common::media::read_audio(&request.audio).await?;
-        let body = self.build_multipart(request, &audio, false);
-        let response = self.send(&body).await?;
+        let response = if let Some(streaming) = self.streaming_body(request, false).await? {
+            self.send_streaming(streaming).await?
+        } else {
+            let audio = llm_suite_common::media::read_audio(&request.audio).await?;
+            let body = self.build_multipart(request, &audio, false);
+            self.send(&body).await?
+        };
         let bytes = response.bytes().await.map_err(TranscriptionError::from)?;
         self.parse_body(request, &bytes)
     }
@@ -396,9 +462,13 @@ impl TranscriptionProvider for OpenAiCompatibleTranscriptionProvider {
                 request.format
             )));
         }
-        let audio = llm_suite_common::media::read_audio(&request.audio).await?;
-        let body = self.build_multipart(request, &audio, true);
-        let response = self.send(&body).await?;
+        let response = if let Some(streaming) = self.streaming_body(request, true).await? {
+            self.send_streaming(streaming).await?
+        } else {
+            let audio = llm_suite_common::media::read_audio(&request.audio).await?;
+            let body = self.build_multipart(request, &audio, true);
+            self.send(&body).await?
+        };
         Ok(TranscriptStream::sse(response))
     }
 

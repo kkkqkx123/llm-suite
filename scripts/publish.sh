@@ -15,6 +15,8 @@ CRATES=(
     "crates/llm-suite-message"
     "crates/llm-suite-tool-call"
     "crates/llm-suite-codec"
+    "crates/llm-suite-socket"
+    "crates/llm-suite-realtime"
     "crates/llm-suite-auth"
     "crates/llm-suite-embedding"
     "crates/llm-suite-rerank"

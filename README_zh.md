@@ -45,7 +45,9 @@
 | `llm-token` | Token 估算：纯文本估算 + 按厂商请求形态计数（消息、工具声明、图片），用于预算控制与上下文窗口校验。 |
 | `llm-codec` | 线上协议层：`LlmCodec` trait、内置编解码器（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 原生）、生成参数映射与运行时 codec 注册表。接入新厂商协议只需实现一个 trait 并注册。 |
 | `llm-tool-call` | 工具调用协议解析，按 feature flag 门控，调用方只为用到的协议付出编译成本。内含流式部分 JSON 解析器，支持增量拼装工具调用参数。 |
+| `llm-socket` | 协议无关的 WebSocket 传输：单读单写、代理路由、TLS 策略（含本地自签端点）、ping/pong、两种队列溢出策略与连接老化，不认识任何 LLM 协议。由 `llm-client`（Responses）与 `llm-realtime` 共用。 |
 | `llm-client` | 传输层：异步 client trait + 基于 reqwest 的 HTTP 实现（支持 SSE 流式）、流累积、针对异常流的死循环守卫、通用用量收集器、feature 门控的脚本化/TCP mock 用于测试，以及可选开启的 WebSocket 传输（`ws` feature）：连接池、按 lane 的 in-flight 守卫与终端快照对账。 |
+| `llm-realtime` | 基于 `llm-socket` 的实时语音会话（网关侧 `realtime` feature）：实时转写、流式文本转语音与全双工语音会话，覆盖 OpenAI Realtime、Deepgram live、ElevenLabs stream-input 与 Gemini Live，统一事件模型。 |
 | `llm-images` | 图像生成能力：provider trait + OpenAI 兼容 HTTP 实现，与其他能力 crate 共用同一套 profile/端点装配。 |
 | `llm-speech` | 语音合成（TTS）能力：`SpeechProvider` trait、OpenAI 兼容与 ElevenLabs 两套实现，流式音频分片（裸字节或 SSE），并按协议校验请求（文本长度、音色、输出格式）。 |
 | `llm-transcription` | 语音转写（ASR）能力：`TranscriptionProvider` trait、OpenAI 兼容 / Deepgram / ElevenLabs 三套实现，段落与词级时间戳、说话人分离，以及流式转写事件。 |

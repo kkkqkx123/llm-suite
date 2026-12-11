@@ -1,0 +1,34 @@
+[package]
+name = "llm-suite-realtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Realtime speech sessions (live ASR, streaming TTS, full-duplex voice) over WebSocket"
+
+[features]
+default = []
+# Scripted in-process WebSocket server for the session integration tests.
+mock = ["dep:tokio-tungstenite"]
+
+[dependencies]
+llm-suite-common.workspace = true
+llm-suite-types.workspace = true
+llm-suite-socket.workspace = true
+llm-suite-transcription.workspace = true
+async-trait = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+# Only the `mock` test server needs the accept side of tungstenite; production
+# sessions go entirely through llm-suite-socket.
+tokio-tungstenite = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

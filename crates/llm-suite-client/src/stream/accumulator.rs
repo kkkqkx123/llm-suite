@@ -2,10 +2,10 @@
 
 use crate::dead_loop_detector::DeadLoopDetector;
 use llm_suite_types::llm::{
-    MessageStreamEvent, MessageStreamInputJson, MessageStreamReasoning, MessageStreamStart,
-    MessageStreamText, TokenUsageStats,
+    MessageStreamAudio, MessageStreamEvent, MessageStreamInputJson, MessageStreamReasoning,
+    MessageStreamStart, MessageStreamText, TokenUsageStats,
 };
-use llm_suite_types::message::MessageContent;
+use llm_suite_types::message::{MessageContent, OutputAudioContent};
 
 use super::final_message::{build_final_message, TurnState};
 use super::tool_call::ToolCallState;
@@ -44,10 +44,71 @@ pub struct MessageAccumulator {
     usage: Option<TokenUsageStats>,
     dead_loop_detector: Option<DeadLoopDetector>,
     final_emitted: bool,
+    /// Accumulated audio fragments, grouped by output item, only retained when
+    /// `assemble_audio` is on. Default off keeps streams that carry audio from
+    /// pinning 5–10 MB of base64 in the accumulator for no benefit.
+    audio: AudioAssembler,
+    assemble_audio: bool,
+}
+
+/// Groups audio fragments by output item so a finalized turn can emit one
+/// `OutputAudio` block per item with fragments concatenated in arrival order.
+#[derive(Default)]
+struct AudioAssembler {
+    items: Vec<(Option<String>, u32, String, String, Option<String>)>,
+}
+
+impl AudioAssembler {
+    fn push(&mut self, audio: &MessageStreamAudio) {
+        if let Some(slot) = self
+            .items
+            .iter_mut()
+            .find(|(id, index, ..)| id == &audio.item_id && *index == audio.output_index)
+        {
+            slot.2.push_str(&audio.data);
+            if audio.transcript.is_some() {
+                slot.4 = audio.transcript.clone();
+            }
+            return;
+        }
+        self.items.push((
+            audio.item_id.clone(),
+            audio.output_index,
+            audio.data.clone(),
+            audio.format.clone(),
+            audio.transcript.clone(),
+        ));
+    }
+
+    fn into_blocks(self) -> Vec<MessageContent> {
+        self.items
+            .into_iter()
+            .map(|(_, _, data, format, transcript)| {
+                MessageContent::OutputAudio {
+                    audio: OutputAudioContent {
+                        data,
+                        format,
+                        transcript,
+                    },
+                }
+            })
+            .collect()
+    }
 }
 
 impl MessageAccumulator {
     pub fn new(dead_loop_config: Option<&llm_suite_types::llm::DeadLoopDetectionConfig>) -> Self {
+        Self::with_options(dead_loop_config, false)
+    }
+
+    /// Build an accumulator with explicit audio-assembly policy.
+    ///
+    /// `assemble_audio = false` (the default via [`Self::new`]) forwards `Audio`
+    /// events without retaining them, keeping existing streams byte-identical.
+    pub fn with_options(
+        dead_loop_config: Option<&llm_suite_types::llm::DeadLoopDetectionConfig>,
+        assemble_audio: bool,
+    ) -> Self {
         let dead_loop_detector = dead_loop_config.map(|c| DeadLoopDetector::new(c.into()));
         Self {
             text_snapshot: String::new(),
@@ -63,6 +124,8 @@ impl MessageAccumulator {
             usage: None,
             dead_loop_detector,
             final_emitted: false,
+            audio: AudioAssembler::default(),
+            assemble_audio,
         }
     }
 
@@ -186,6 +249,14 @@ impl MessageAccumulator {
                 self.usage = Some(merge_usage(self.usage.as_ref(), &usage_event.usage));
                 Accumulated::Forwarded(MessageStreamEvent::Usage(usage_event))
             }
+            MessageStreamEvent::Audio(audio) => {
+                // Always forward the fragment so hosts can play it as it
+                // arrives. Retain it for the final message only when opted in.
+                if self.assemble_audio {
+                    self.audio.push(&audio);
+                }
+                Accumulated::Forwarded(MessageStreamEvent::Audio(audio))
+            }
             MessageStreamEvent::End(_) => {
                 if self.final_emitted {
                     return Accumulated::Consumed;
@@ -193,6 +264,15 @@ impl MessageAccumulator {
                 self.final_emitted = true;
 
                 let tool_calls = self.tool_calls.assemble();
+                // When opted in, append assembled audio blocks after any
+                // provider-native blocks so the answer text still leads.
+                let assembled_audio = if self.assemble_audio {
+                    std::mem::take(&mut self.audio).into_blocks()
+                } else {
+                    Vec::new()
+                };
+                let mut content_blocks = std::mem::take(&mut self.content_blocks);
+                content_blocks.extend(assembled_audio);
                 let final_message = build_final_message(TurnState {
                     text: &self.text_snapshot,
                     reasoning: &self.reasoning_snapshot,
@@ -200,7 +280,7 @@ impl MessageAccumulator {
                     refusal: &self.refusal_snapshot,
                     stream_id: self.stream_id.as_deref(),
                     stream_model: self.stream_model.as_deref(),
-                    content_blocks: &self.content_blocks,
+                    content_blocks: &content_blocks,
                     annotations: &self.annotations,
                     usage: self.usage.as_ref(),
                     tool_calls: &tool_calls,
@@ -210,6 +290,68 @@ impl MessageAccumulator {
             }
             // Pass through other events unchanged
             other => Accumulated::Forwarded(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use llm_suite_types::message::MessageContentValue;
+
+    fn audio(data: &str) -> MessageStreamAudio {
+        MessageStreamAudio {
+            data: data.to_string(),
+            format: "pcm".to_string(),
+            item_id: Some("item-1".to_string()),
+            output_index: 0,
+            transcript: None,
+        }
+    }
+
+    #[test]
+    fn audio_is_forwarded_by_default_without_pinning_the_payload() {
+        let mut acc = MessageAccumulator::new(None);
+        match acc.push(MessageStreamEvent::Audio(audio("YQ=="))) {
+            Accumulated::Forwarded(MessageStreamEvent::Audio(a)) => assert_eq!(a.data, "YQ=="),
+            other => panic!("expected forwarded audio, got {other:?}"),
+        }
+        // With assembly off the accumulator retains nothing: the final message
+        // carries no audio block.
+        match acc.push(MessageStreamEvent::End(llm_suite_types::llm::MessageStreamEnd {})) {
+            Accumulated::Finalized(MessageStreamEvent::FinalMessage(f)) => match &f.message.content {
+                MessageContentValue::Text(t) => assert!(t.is_empty()),
+                other => panic!("expected empty text content, got {other:?}"),
+            },
+            other => panic!("expected finalized, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn opt_in_assembles_fragments_into_one_output_audio_block() {
+        let mut acc = MessageAccumulator::with_options(None, true);
+        for fragment in ["YQ==", "Yg==", "Yw=="] {
+            let mut a = audio(fragment);
+            a.transcript = Some("abc".to_string());
+            let _ = acc.push(MessageStreamEvent::Audio(a));
+        }
+        match acc.push(MessageStreamEvent::End(llm_suite_types::llm::MessageStreamEnd {})) {
+            Accumulated::Finalized(MessageStreamEvent::FinalMessage(f)) => match &f.message.content {
+                MessageContentValue::Rich(blocks) => {
+                    let assembled = blocks
+                        .iter()
+                        .find_map(|b| match b {
+                            MessageContent::OutputAudio { audio } => Some(audio),
+                            _ => None,
+                        })
+                        .expect("an assembled OutputAudio block must exist");
+                    assert_eq!(assembled.data, "YQ==Yg==Yw==");
+                    assert_eq!(assembled.format, "pcm");
+                    assert_eq!(assembled.transcript.as_deref(), Some("abc"));
+                }
+                other => panic!("expected rich content, got {other:?}"),
+            },
+            other => panic!("expected finalized, got {other:?}"),
         }
     }
 }

@@ -1,7 +1,7 @@
-//! Socket routing for the WebSocket transport.
+//! Socket routing: decide direct / `CONNECT` / SOCKS and produce a `TcpStream`.
 //!
-//! `tokio-tungstenite` has no proxy support, so the tunnel has to be opened
-//! by hand before the handshake starts. Two rules are inherited from
+//! `tokio-tungstenite` has no proxy support, so the tunnel has to be opened by
+//! hand before the handshake starts. Two rules are inherited from
 //! `llm-suite-proxy` and must stay true here:
 //!
 //! - error messages never contain the configured URL (proxy URLs commonly
@@ -11,8 +11,7 @@
 //! Supported routes: direct, `http://` proxies (plain `CONNECT`), and
 //! `socks5://` / `socks5h://`. `https://` proxies (TLS *to the proxy*) and
 //! `socks4*` are rejected with a clear error instead of being silently
-//! downgraded to a different protocol; a profile that needs them keeps using
-//! the HTTP transport, or `fallback_to_http` degrades automatically.
+//! downgraded to a different protocol.
 
 use std::io;
 use std::net::IpAddr;
@@ -20,7 +19,7 @@ use std::net::IpAddr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use llm_suite_codec::error::LlmError;
+use crate::error::SocketError;
 
 /// Schemes this transport can actually route.
 const SUPPORTED_SCHEMES: [&str; 3] = ["http", "socks5", "socks5h"];
@@ -38,14 +37,14 @@ impl ProxyRoute {
     /// Parse `scheme://[user[:pass]@]host[:port]`.
     ///
     /// Errors never quote the URL: only the scheme is safe to render.
-    pub fn parse(url: &str) -> Result<Self, LlmError> {
+    pub fn parse(url: &str) -> Result<Self, SocketError> {
         let trimmed = url.trim();
-        let (scheme, rest) = trimmed
-            .split_once("://")
-            .ok_or_else(|| LlmError::ProxyError("proxy URL could not be parsed".to_string()))?;
+        let (scheme, rest) = trimmed.split_once("://").ok_or_else(|| {
+            SocketError::Proxy("proxy URL could not be parsed".to_string())
+        })?;
         let scheme = scheme.to_ascii_lowercase();
         if !SUPPORTED_SCHEMES.contains(&scheme.as_str()) {
-            return Err(LlmError::ProxyError(format!(
+            return Err(SocketError::Proxy(format!(
                 "proxy scheme '{scheme}' is not supported for WebSocket sockets; \
                  supported: http, socks5, socks5h"
             )));
@@ -53,9 +52,7 @@ impl ProxyRoute {
 
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         if authority.is_empty() {
-            return Err(LlmError::ProxyError(
-                "proxy URL has no host".to_string(),
-            ));
+            return Err(SocketError::Proxy("proxy URL has no host".to_string()));
         }
         let (credentials, host_port) = match authority.rsplit_once('@') {
             Some((userinfo, host_port)) => {
@@ -70,9 +67,7 @@ impl ProxyRoute {
 
         let (host, port) = split_host_port(host_port)?;
         if host.is_empty() {
-            return Err(LlmError::ProxyError(
-                "proxy URL has no host".to_string(),
-            ));
+            return Err(SocketError::Proxy("proxy URL has no host".to_string()));
         }
         let default_port = if scheme == "https" { 443 } else { 8080 };
 
@@ -91,18 +86,19 @@ impl ProxyRoute {
 }
 
 /// Split `host`, `host:port`, `[v6]` or `[v6]:port` without a URL parser.
-fn split_host_port(value: &str) -> Result<(String, Option<u16>), LlmError> {
+fn split_host_port(value: &str) -> Result<(String, Option<u16>), SocketError> {
     if let Some(rest) = value.strip_prefix('[') {
-        let (host, after) = rest.split_once(']').ok_or_else(|| {
-            LlmError::ProxyError("proxy URL has a malformed IPv6 host".to_string())
-        })?;
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| SocketError::Proxy("proxy URL has a malformed IPv6 host".to_string()))?;
         let port = match after.strip_prefix(':') {
-            Some(port) => Some(port.parse::<u16>().map_err(|_| {
-                LlmError::ProxyError("proxy URL has an invalid port".to_string())
-            })?),
+            Some(port) => Some(
+                port.parse::<u16>()
+                    .map_err(|_| SocketError::Proxy("proxy URL has an invalid port".to_string()))?,
+            ),
             None if after.is_empty() => None,
             None => {
-                return Err(LlmError::ProxyError(
+                return Err(SocketError::Proxy(
                     "proxy URL has an invalid authority".to_string(),
                 ))
             }
@@ -115,7 +111,7 @@ fn split_host_port(value: &str) -> Result<(String, Option<u16>), LlmError> {
             host.to_string(),
             Some(
                 port.parse::<u16>()
-                    .map_err(|_| LlmError::ProxyError("proxy URL has an invalid port".to_string()))?,
+                    .map_err(|_| SocketError::Proxy("proxy URL has an invalid port".to_string()))?,
             ),
         )),
         _ => Ok((value.to_string(), None)),
@@ -229,7 +225,7 @@ pub async fn connect_tcp(
     proxy: Option<&str>,
     no_proxy: &[String],
     connect_timeout: Option<std::time::Duration>,
-) -> Result<TcpStream, LlmError> {
+) -> Result<TcpStream, SocketError> {
     let route = match proxy {
         Some(url) if !is_bypassed(no_proxy, host, port) => Some(ProxyRoute::parse(url)?),
         _ => None,
@@ -274,16 +270,14 @@ pub async fn connect_tcp(
     let result = match connect_timeout {
         Some(timeout) => tokio::time::timeout(timeout, connect)
             .await
-            .map_err(|_| {
-                LlmError::WsConnect(format!(
-                    "connecting to {host} timed out after {}ms",
-                    timeout.as_millis()
-                ))
+            .map_err(|_| SocketError::Timeout {
+                phase: "connect",
+                ms: timeout.as_millis() as u64,
             })?,
         None => connect.await,
     };
 
-    result.map_err(|err| LlmError::WsConnect(format!("connecting to {host} failed: {err}")))
+    result.map_err(|err| SocketError::Connect(format!("connecting to {host} failed: {err}")))
 }
 
 /// Perform the `CONNECT` handshake over an established proxy connection.
@@ -334,7 +328,9 @@ async fn http_connect(
     if status != Some(200) {
         return Err(io::Error::other(format!(
             "proxy CONNECT rejected with status {}",
-            status.map(|code| code.to_string()).unwrap_or_else(|| "unknown".to_string())
+            status
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "unknown".to_string())
         )));
     }
 
@@ -342,7 +338,7 @@ async fn http_connect(
 }
 
 /// Minimal standard-alphabet base64 (proxy auth only). Avoids a dependency
-/// in the client crate for one 40-byte helper.
+/// in this crate for one 40-byte helper.
 fn base64_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] =
         b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -384,7 +380,10 @@ mod tests {
     #[test]
     fn parses_credentials_without_leaking_them_into_errors() {
         let route = ProxyRoute::parse("http://user:secret@proxy.test:3128").unwrap();
-        assert_eq!(route.credentials, Some(("user".to_string(), "secret".to_string())));
+        assert_eq!(
+            route.credentials,
+            Some(("user".to_string(), "secret".to_string()))
+        );
         assert_eq!(route.authority(), "proxy.test:3128");
     }
 

@@ -1110,7 +1110,7 @@ dependencies = [
  "llm-suite-codec",
  "llm-suite-common",
  "llm-suite-message",
- "llm-suite-proxy",
+ "llm-suite-socket",
  "llm-suite-token",
  "llm-suite-tool-call",
  "llm-suite-types",
@@ -1120,7 +1120,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
- "tokio-socks",
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
@@ -1151,7 +1150,9 @@ dependencies = [
 name = "llm-suite-common"
 version = "0.2.0"
 dependencies = [
+ "bytes",
  "chrono",
+ "futures",
  "llm-suite-types",
  "reqwest",
  "serde_json",
@@ -1242,6 +1243,7 @@ dependencies = [
  "llm-suite-images",
  "llm-suite-message",
  "llm-suite-proxy",
+ "llm-suite-realtime",
  "llm-suite-speech",
  "llm-suite-token",
  "llm-suite-transcription",
@@ -1288,6 +1290,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "llm-suite-realtime"
+version = "0.2.0"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "llm-suite-common",
+ "llm-suite-socket",
+ "llm-suite-transcription",
+ "llm-suite-types",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tracing",
+]
+
+[[package]]
 name = "llm-suite-rerank"
 version = "0.2.0"
 dependencies = [
@@ -1299,6 +1321,21 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "llm-suite-socket"
+version = "0.2.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "rustls",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-socks",
+ "tokio-tungstenite",
  "tracing",
 ]
 

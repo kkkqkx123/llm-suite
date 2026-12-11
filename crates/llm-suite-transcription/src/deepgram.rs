@@ -208,13 +208,23 @@ impl TranscriptionProvider for DeepgramTranscriptionProvider {
                     .to_string(),
             ));
         }
-        let audio = llm_suite_common::media::read_audio(&request.audio).await?;
         let mut outgoing = self
             .client
             .post(&self.config.base_url)
             .header(reqwest::header::CONTENT_TYPE, request.audio.media_type())
-            .query(&self.query_params(request))
-            .body(audio);
+            .query(&self.query_params(request));
+        // Large local files stream straight from disk; small/inline audio keeps
+        // the original fully-read-then-send path.
+        if let Some(streaming) =
+            llm_suite_common::media::StreamingRawAudio::new(&request.audio).await?
+        {
+            outgoing = outgoing
+                .header(reqwest::header::CONTENT_LENGTH, streaming.content_length())
+                .body(streaming.into_body());
+        } else {
+            let audio = llm_suite_common::media::read_audio(&request.audio).await?;
+            outgoing = outgoing.body(audio);
+        }
         if let Some(api_key) = self.config.api_key.as_deref() {
             // Deepgram's scheme is `Token`, not `Bearer`. Sending the wrong
             // one answers 401 with no hint about why.

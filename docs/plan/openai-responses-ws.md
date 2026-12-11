@@ -381,8 +381,8 @@ P1 里建议先做**connect-per-stream**（一轮一连接，`End` 后关闭）�
 2. **工具调用静默丢失**（`tool_call.rs:69-71`）。对账可兜底，但更彻底的做法是
    让 `assemble` 在 `name` 缺失时返回 `Err` 而不是跳过；这会影响 4 个 codec 的
    现有行为，建议单独一个 PR 评估。
-3. **代理支持**是最大工程量：`tokio-tungstenite` 无代理，需手写 `CONNECT` 或
-   换库；且必须守住"错误信息不含 userinfo"的既有规则。
+3. ~~**代理支持**是最大工程量~~：**已落地（R1）**。代理路由、TLS 策略与保活都下沉到了
+   `llm-suite-socket`，Responses 的 WS 客户端成为它的消费者；错误信息不含 userinfo 的规则保留。
 4. **容量规划**：连接数 = `ceil(峰值并发 / 16)`。池会放大服务端连接数，
    与现有的按 profile 缓存（每 profile 一个 `reqwest::Client`）不是同一量级，
    上线前要有配额。
@@ -390,9 +390,11 @@ P1 里建议先做**connect-per-stream**（一轮一连接，`End` 后关闭）�
    没有任何持久兜底。链管理器必须能在 `PreviousResponseNotFound` 时重建
    全量 input——这意味着**宿主必须自己保存完整上下文**，这条要写进文档，
    不能只留在代码里。
-6. **重复计费可见性**：warmup、整段重发、服务端取消未生效三种情况都会产生
-   用户看不到的 token 消耗。建议在 `LlmResponse.metadata` 里回填
-   `ws.replayed = true` / `ws.warmup = true` 之类标记，让宿主可以统计。
+6. ~~**重复计费可见性**~~：**已落地（R5）**。流转的最终消息 `metadata` 回填
+   `ws.warmup = true`（warmup 请求）与 `ws.replayed = true`（从终端快照恢复被跳过的增量），
+   常量定义在 `types::llm`。`cancel_local_only` 因取消发生在消息发出之后，未落到 metadata；
+   远端取消失败仍以 `tracing::warn!` 记录。另：`ToolCallState::assemble` 现对缺失 name 的
+   工具调用带计数告警，不再静默丢弃。
 7. **是否新增 `LlmFormat::OpenaiResponseWs`**：本方案选"不加"。
    若宿主侧已有按 format 分流的逻辑（例如 `llm_token::token_accounting`），
    需要确认它们对同一 format 的两种传输都能正确处理。

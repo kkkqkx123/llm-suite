@@ -23,6 +23,8 @@ pub(crate) mod mock;
 pub(crate) mod prepare;
 pub(crate) mod probe;
 pub(crate) mod proxy_auth;
+#[cfg(feature = "realtime")]
+pub(crate) mod realtime;
 pub(crate) mod registry;
 pub(crate) mod resilience;
 pub(crate) mod speech;

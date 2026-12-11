@@ -26,6 +26,9 @@ pub enum MediaKind {
     Transcription,
     /// Text-to-speech (`POST {base}/audio/speech`).
     Speech,
+    /// Realtime voice session (`wss://…`). The suffix is unused here: the
+    /// protocol module derives its own socket endpoint from `base_url`.
+    Realtime,
 }
 
 impl MediaKind {
@@ -35,6 +38,8 @@ impl MediaKind {
             MediaKind::Images => "images/generations",
             MediaKind::Transcription => "audio/transcriptions",
             MediaKind::Speech => "audio/speech",
+            // Realtime protocols build their own path; no suffix is appended.
+            MediaKind::Realtime => "",
         }
     }
 
@@ -44,6 +49,7 @@ impl MediaKind {
             MediaKind::Images => "image generation",
             MediaKind::Transcription => "speech-to-text",
             MediaKind::Speech => "text-to-speech",
+            MediaKind::Realtime => "realtime voice",
         }
     }
 }
@@ -115,6 +121,34 @@ impl MediaEndpoint {
         context.connect_timeout_secs = self.connect_timeout_secs;
         context.danger_accept_invalid_certs = self.danger_accept_invalid_certs;
         context
+    }
+
+    /// Builds a realtime-session config from the resolved profile.
+    ///
+    /// The protocol is chosen by the `Custom` format hint (`deepgram`,
+    /// `elevenlabs`, `openai-realtime`, `gemini`), matching how the speech and
+    /// transcription gateways pick a provider without new profile fields.
+    #[cfg(feature = "realtime")]
+    pub fn into_realtime_config(
+        self,
+        protocol: llm_suite_realtime::RealtimeProtocolKind,
+        turn_detection: llm_suite_realtime::TurnDetection,
+    ) -> llm_suite_realtime::RealtimeConfig {
+        let mut cfg = llm_suite_realtime::RealtimeConfig::new(self.base_url, self.model, protocol);
+        cfg.api_key = self.api_key;
+        cfg.api_key_header = match protocol {
+            llm_suite_realtime::RealtimeProtocolKind::ElevenLabs => Some("xi-api-key".to_string()),
+            llm_suite_realtime::RealtimeProtocolKind::DeepgramLive => Some("Authorization".to_string()),
+            _ => None,
+        };
+        cfg.proxy = self.proxy;
+        cfg.no_proxy = self.no_proxy;
+        cfg.connect_timeout_secs = self.connect_timeout_secs;
+        cfg.danger_accept_invalid_certs = self.danger_accept_invalid_certs.unwrap_or(false);
+        cfg.headers = self.headers;
+        cfg.query_params = self.query_params;
+        cfg.turn_detection = turn_detection;
+        cfg
     }
 
     /// Builds the speech-synthesis config.
@@ -312,6 +346,9 @@ pub const fn default_timeout_secs(kind: MediaKind) -> u64 {
     match kind {
         MediaKind::Images => 60,
         MediaKind::Transcription | MediaKind::Speech => 120,
+        // A voice session is long-lived; the connect timeout (not this
+        // request timeout) bounds the handshake. No per-call deadline here.
+        MediaKind::Realtime => 0,
     }
 }
 
@@ -359,6 +396,9 @@ fn url_names_endpoint(url: &str, kind: MediaKind) -> bool {
                 || url.ends_with("speech-to-text")
         }
         MediaKind::Speech => url.ends_with("audio/speech") || url.ends_with("text-to-speech"),
+        // Realtime paths are derived by the protocol module from base_url;
+        // never treat the base URL as already naming an endpoint.
+        MediaKind::Realtime => false,
     }
 }
 

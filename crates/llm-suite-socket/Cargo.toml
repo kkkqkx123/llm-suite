@@ -1,0 +1,26 @@
+[package]
+name = "llm-suite-socket"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Protocol-agnostic WebSocket transport: proxy routing, TLS policy, single-reader/single-writer split, backpressure and ageing"
+
+[features]
+default = []
+
+[dependencies]
+bytes.workspace = true
+futures.workspace = true
+rustls = { workspace = true }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
+tokio-socks.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+serde_json = { workspace = true }

@@ -579,9 +579,17 @@ pub async fn resolve_media_endpoint(gateway: &LlmGateway, profile_id: &str,
 
 已知限制：
 
-- **chat 内音频的流式**：`MessageStreamEvent` 没有音频变体。Gemini 原生流把 `inlineData` 音频作为
-  `output_audio` 原生块转发，往返都保留 payload；OpenAI Chat 的 `delta.audio` 与 Responses 的
-  `response.output_audio.delta` 尚未组装——需要边生成边播放时请用 TTS crate 的
-  `synthesize_stream`，或走非流式调用。
-- **大文件流式上传**：仍整段读入内存（第 368 行的 `Body::wrap_stream` 方案留待有真实诉求再做）。
-- **WebSocket 实时语音**（阶段 8）：未做。
+- ~~**chat 内音频的流式**~~：**已实现（R3）**。新增 `MessageStreamEvent::Audio`，OpenAI Chat 的
+  `delta.audio` 与 Responses 的 `response.output_audio.delta` 会被解析为音频分片事件；默认不把分片
+  拼进 `FinalMessage`（累积器 `assemble_audio` 开关）。Gemini 仍走 `NativeBlock`，理由见
+  `audio-streaming-gaps.md` §2.5。
+- ~~**大文件流式上传**~~：**已实现（R4）**。`common::media::StreamingMultipart` / `StreamingAudio`
+  对超过 8 MiB 的路径音源用 `Body::wrap_stream` 有界读取，字节布局与内存版逐字节一致；小文件与
+  内联字节不变。三个 ASR provider 均已接入。
+- ~~**WebSocket 实时语音**（阶段 8）~~：**已实现（R2）**。`llm-suite-realtime` 在 R1 抽出的
+  `llm-suite-socket` 之上提供实时转写、流式合成与全双工会话，覆盖 OpenAI Realtime、Deepgram、ElevenLabs
+  与 Gemini Live。
+
+实施记录：上述三项的设计分别见 `audio-streaming-gaps.md`（R3/R4）与 `realtime-voice.md`（R2）；
+R1 的 socket 泛化见 `ws-transport-generalization.md`。任务全貌与优先级见 `remaining-work.md`。
+

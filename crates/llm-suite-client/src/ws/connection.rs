@@ -1,41 +1,43 @@
-//! One WebSocket connection: handshake, one reader, one writer, ageing.
+//! One Responses socket: handshake, lane routing, ageing.
 //!
-//! Shape of the thing, and why:
+//! The transport itself (TCP, proxy, TLS, one reader, one writer, ping/pong,
+//! backpressure) now lives in `llm-suite-socket`; what stays here is everything
+//! that is specific to the Responses protocol:
 //!
-//! - **One reader task per connection.** Frames from different lanes are
-//!   interleaved on the wire, so a per-lane reader is impossible; the reader
-//!   parses each frame once and routes it by `stream_id`.
-//! - **One writer task per connection.** A `Sink` is not `Sync`, and two turns
-//!   on different lanes must be able to write concurrently.
-//! - **Explicit pong forwarding.** The reader replies to `Ping` through the
-//!   writer instead of relying on tungstenite's internal queue, which only
-//!   flushes on the next write — and an idle connection may not write for
-//!   minutes while the server keeps pinging.
-//! - **Ageing.** The server drops a socket at 60 minutes regardless of
-//!   traffic; rotating earlier moves that failure out of a live turn.
+//! - **Lane routing.** Frames from different lanes are interleaved on the wire,
+//!   so a single hub task owns the socket and dispatches each frame by
+//!   `stream_id` into the lane that asked for it.
+//! - **Codec parsing.** `parse_ws_frame` turns a text frame into events, a
+//!   terminal snapshot and a classified error. A frame the codec cannot parse
+//!   means the wire and the parser disagree, which closes the socket instead of
+//!   corrupting every lane.
+//! - **`response.create` stamping.** `type` and `stream_id` are written here
+//!   because only the connection knows which lane was actually granted.
+//! - **Ageing.** The server drops a socket at 60 minutes regardless of traffic;
+//!   rotating earlier moves that failure out of a live turn.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures::{SinkExt, StreamExt};
 use llm_suite_codec::error::{LlmError, LlmResult};
 use llm_suite_codec::LlmCodec;
-use tokio::net::TcpStream;
-use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{client_async_tls_with_config, MaybeTlsStream, WebSocketStream};
+use llm_suite_socket::{
+    AgingPolicy, Inbound, Outbound, OverflowPolicy, Socket, SocketConfig, SocketError, SocketHandle,
+    TlsPolicy,
+};
 
 use super::lane::{FrameRx, LaneGuard, LaneLimit, LaneTable};
-use super::proxy::connect_tcp;
 
-/// Outbound frames the writer task owns.
-enum WriterMsg {
-    Text(String),
-    Pong(Vec<u8>),
-    Close,
+/// Socket-level knobs that are not part of a profile's request shape.
+///
+/// Kept out of [`WsConnectConfig`] on purpose: that struct is built by the
+/// gateway and embedded in tests, and adding a field to it would break every
+/// caller for a knob that only the local-endpoint case needs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WsOptions {
+    /// Certificate policy for `wss://` endpoints.
+    pub tls: TlsPolicy,
 }
 
 /// Everything needed to open a socket for one profile.
@@ -75,6 +77,36 @@ impl std::fmt::Debug for WsConnectConfig {
     }
 }
 
+impl WsConnectConfig {
+    /// Translate into the protocol-agnostic socket config.
+    ///
+    /// Every choice here preserves the behaviour the transport had before the
+    /// socket layer was extracted: a deep inbound queue, fail-the-turn on
+    /// overflow, and rotation at `rotate_after`.
+    fn socket_config(&self, options: &WsOptions) -> SocketConfig {
+        SocketConfig {
+            url: self.endpoint.clone(),
+            headers: self.headers.clone(),
+            proxy: self.proxy.clone(),
+            no_proxy: self.no_proxy.clone(),
+            connect_timeout: self.connect_timeout,
+            tls: options.tls,
+            max_frame_bytes: None,
+            outbound_capacity: llm_suite_socket::config::DEFAULT_OUTBOUND_CAPACITY,
+            inbound_capacity: LANE_BUFFER_DEPTH,
+            overflow: OverflowPolicy::FailTurn,
+            aging: AgingPolicy::RotateAfter(self.rotate_after),
+        }
+    }
+}
+
+/// Inbound depth of the socket queue.
+///
+/// One lane already buffers 512 frames, so the socket queue mainly absorbs the
+/// burst between two hub iterations; keeping it at the same depth avoids a
+/// second, invisible loss point.
+const LANE_BUFFER_DEPTH: usize = 512;
+
 /// A lane reserved for one turn: the frame receiver plus the release guard.
 #[derive(Debug)]
 pub struct WsLane {
@@ -82,272 +114,30 @@ pub struct WsLane {
     pub rx: FrameRx,
 }
 
-/// A live socket with its lane table.
-pub struct WsConnection {
-    endpoint: String,
-    http_endpoint: String,
-    headers: Vec<(String, String)>,
-    writer: mpsc::UnboundedSender<WriterMsg>,
+/// State shared by the connection and its hub task.
+struct ConnectionShared {
     lanes: Arc<Mutex<LaneTable>>,
     closed: AtomicBool,
     close_reason: Mutex<Option<String>>,
-    created: Instant,
-    rotate_after: Duration,
-    cancel_remote: bool,
-    http: reqwest::Client,
 }
 
-impl std::fmt::Debug for WsConnection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WsConnection")
-            .field("endpoint", &self.endpoint)
-            .field("age_secs", &self.created.elapsed().as_secs())
-            .field("closed", &self.closed.load(Ordering::Relaxed))
-            .finish()
-    }
-}
-
-impl WsConnection {
-    /// Open a socket and start its reader and writer tasks.
-    pub async fn connect(
-        config: &WsConnectConfig,
-        codec: Arc<dyn LlmCodec>,
-    ) -> LlmResult<Arc<Self>> {
-        let uri = config
-            .endpoint
-            .parse::<tokio_tungstenite::tungstenite::http::Uri>()
-            .map_err(|err| LlmError::WsConnect(format!("invalid websocket endpoint: {err}")))?;
-        let host = uri
-            .host()
-            .ok_or_else(|| LlmError::WsConnect("websocket endpoint has no host".to_string()))?
-            .to_string();
-        let default_port = match uri.scheme_str() {
-            Some("wss") => 443,
-            _ => 80,
-        };
-        let port = uri.port_u16().unwrap_or(default_port);
-
-        let stream = connect_tcp(
-            host.as_str(),
-            port,
-            config.proxy.as_deref(),
-            &config.no_proxy,
-            config.connect_timeout,
-        )
-        .await?;
-
-        let mut request = config
-            .endpoint
-            .clone()
-            .into_client_request()
-            .map_err(|err| LlmError::WsConnect(format!("invalid websocket handshake: {err}")))?;
-        for (name, value) in &config.headers {
-            let lower = name.to_ascii_lowercase();
-            // Reserved handshake headers are produced by the client; setting
-            // them twice makes the server reject the upgrade.
-            if matches!(
-                lower.as_str(),
-                "host"
-                    | "connection"
-                    | "upgrade"
-                    | "sec-websocket-key"
-                    | "sec-websocket-version"
-                    | "sec-websocket-extensions"
-                    | "content-length"
-                    | "content-type"
-            ) {
-                continue;
-            }
-            match (
-                tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes()),
-                HeaderValue::from_str(value),
-            ) {
-                (Ok(header_name), Ok(header_value)) => {
-                    request.headers_mut().insert(header_name, header_value);
-                }
-                _ => {
-                    // Never log the value: it is commonly a bearer token.
-                    tracing::warn!(header_name = name.as_str(), "dropping invalid websocket header");
-                }
-            }
-        }
-
-        let connect = client_async_tls_with_config(request, stream, None, None);
-        let (socket, response) = match config.connect_timeout {
-            Some(timeout) => match tokio::time::timeout(timeout, connect).await {
-                Ok(result) => result,
-                Err(_) => {
-                    return Err(LlmError::WsConnect(format!(
-                        "websocket upgrade to {host} timed out after {}ms",
-                        timeout.as_millis()
-                    )))
-                }
-            },
-            None => connect.await,
-        }
-        .map_err(|err| {
-            // Handshake failures carry the HTTP status when the server
-            // answered at all; the body is not read, so nothing sensitive
-            // leaks into the message.
-            LlmError::WsConnect(format!("websocket upgrade failed: {err}"))
-        })?;
-
-        tracing::debug!(
-            endpoint = config.endpoint.as_str(),
-            status = response.status().as_u16(),
-            "websocket connected"
-        );
-
-        let lanes = Arc::new(Mutex::new(LaneTable::new(config.limit)));
-        let (writer, writer_rx) = mpsc::unbounded_channel();
-        let connection = Arc::new(Self {
-            endpoint: config.endpoint.clone(),
-            http_endpoint: config.http_endpoint.clone(),
-            headers: config.headers.clone(),
-            writer,
-            lanes: Arc::clone(&lanes),
+impl ConnectionShared {
+    fn new(lanes: Arc<Mutex<LaneTable>>) -> Self {
+        Self {
+            lanes,
             closed: AtomicBool::new(false),
             close_reason: Mutex::new(None),
-            created: Instant::now(),
-            rotate_after: config.rotate_after,
-            cancel_remote: config.cancel_remote,
-            http: reqwest::Client::builder()
-                .timeout(config.http_timeout)
-                .build()
-                .map_err(|err| LlmError::WsConnect(format!("cannot build HTTP client: {err}")))?,
-        });
-
-        let (sink, source) = socket.split();
-        Self::spawn_writer(Arc::clone(&connection), sink, writer_rx);
-        Self::spawn_reader(Arc::clone(&connection), codec, lanes, source);
-
-        Ok(connection)
+        }
     }
 
-    fn spawn_writer(
-        connection: Arc<Self>,
-        mut sink: futures::stream::SplitSink<
-            WebSocketStream<MaybeTlsStream<TcpStream>>,
-            Message,
-        >,
-        mut rx: mpsc::UnboundedReceiver<WriterMsg>,
-    ) {
-        tokio::spawn(async move {
-            while let Some(msg) = rx.recv().await {
-                let frame = match msg {
-                    WriterMsg::Text(text) => Message::Text(text.into()),
-                    WriterMsg::Pong(payload) => Message::Pong(payload.into()),
-                    WriterMsg::Close => {
-                        let _ = sink.send(Message::Close(None)).await;
-                        let _ = sink.close().await;
-                        break;
-                    }
-                };
-                if let Err(err) = sink.send(frame).await {
-                    tracing::warn!(endpoint = connection.endpoint.as_str(), error = %err, "websocket write failed");
-                    connection.shutdown(LlmError::WsClosed {
-                        code: None,
-                        reason: format!("write failed: {err}"),
-                    });
-                    break;
-                }
-            }
-        });
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
     }
 
-    fn spawn_reader(
-        connection: Arc<Self>,
-        codec: Arc<dyn LlmCodec>,
-        lanes: Arc<Mutex<LaneTable>>,
-        mut source: futures::stream::SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>,
-    ) {
-        tokio::spawn(async move {
-            let reason = loop {
-                match source.next().await {
-                    Some(Ok(Message::Text(text))) => {
-                        Self::route(&connection, &codec, &lanes, text.as_str());
-                    }
-                    Some(Ok(Message::Binary(bytes))) => match std::str::from_utf8(&bytes) {
-                        Ok(text) => Self::route(&connection, &codec, &lanes, text),
-                        Err(_) => {
-                            break LlmError::WsClosed {
-                                code: Some(1007),
-                                reason: "binary frame is not UTF-8".to_string(),
-                            }
-                        }
-                    },
-                    Some(Ok(Message::Ping(payload))) => {
-                        // Answer explicitly: the writer may otherwise stay
-                        // idle long enough for the server to drop us.
-                        let _ = connection.writer.send(WriterMsg::Pong(payload.to_vec()));
-                    }
-                    Some(Ok(Message::Close(frame))) => {
-                        break LlmError::WsClosed {
-                            code: frame.as_ref().map(|f| u16::from(f.code)),
-                            reason: frame
-                                .as_ref()
-                                .map(|f| f.reason.to_string())
-                                .unwrap_or_else(|| "closed by server".to_string()),
-                        }
-                    }
-                    Some(Ok(_)) => {}
-                    Some(Err(err)) => {
-                        break LlmError::WsClosed {
-                            code: close_code_of(&err),
-                            reason: err.to_string(),
-                        }
-                    }
-                    None => {
-                        break LlmError::WsClosed {
-                            code: None,
-                            reason: "stream ended".to_string(),
-                        }
-                    }
-                }
-            };
-
-            tracing::debug!(
-                endpoint = connection.endpoint.as_str(),
-                reason = %reason,
-                "websocket reader finished"
-            );
-            connection.shutdown(reason);
-        });
-    }
-
-    /// Parse one text frame and hand it to its lane.
-    fn route(
-        connection: &Arc<Self>,
-        codec: &Arc<dyn LlmCodec>,
-        lanes: &Arc<Mutex<LaneTable>>,
-        text: &str,
-    ) {
-        let frame = match codec.parse_ws_frame(text) {
-            Ok(Some(frame)) => frame,
-            // No WS support in this codec (or an empty frame): nothing a lane
-            // could use.
-            Ok(None) => return,
-            Err(err) => {
-                // A frame the codec cannot parse means the wire and the parser
-                // disagree; keeping the socket would corrupt every lane.
-                connection.shutdown(LlmError::WsClosed {
-                    code: Some(1002),
-                    reason: format!("unparseable frame: {err}"),
-                });
-                return;
-            }
-        };
-
-        let stream_id = frame.stream_id.clone();
-        let delivered = lanes
-            .lock()
-            .map(|mut table| table.dispatch(stream_id.as_deref(), Ok(frame)))
-            .unwrap_or(false);
-        if !delivered {
-            tracing::debug!(
-                stream_id = stream_id.as_deref().unwrap_or("(default)"),
-                "dropping websocket frame with no active lane"
-            );
+    fn reason(&self) -> Option<String> {
+        match self.close_reason.lock() {
+            Ok(reason) => reason.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
 
@@ -368,10 +158,76 @@ impl WsConnection {
             *reason = Some(rendered);
         }
     }
+}
+
+/// A live socket with its lane table.
+pub struct WsConnection {
+    endpoint: String,
+    http_endpoint: String,
+    headers: Vec<(String, String)>,
+    socket: SocketHandle,
+    shared: Arc<ConnectionShared>,
+    created: Instant,
+    rotate_after: Duration,
+    cancel_remote: bool,
+    http: reqwest::Client,
+}
+
+impl std::fmt::Debug for WsConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsConnection")
+            .field("endpoint", &self.endpoint)
+            .field("age_secs", &self.created.elapsed().as_secs())
+            .field("closed", &self.shared.is_closed())
+            .finish()
+    }
+}
+
+impl WsConnection {
+    /// Open a socket and start its hub task with the default socket options.
+    pub async fn connect(
+        config: &WsConnectConfig,
+        codec: Arc<dyn LlmCodec>,
+    ) -> LlmResult<Arc<Self>> {
+        Self::connect_with(config, codec, WsOptions::default()).await
+    }
+
+    /// Open a socket with explicit socket-level options.
+    pub async fn connect_with(
+        config: &WsConnectConfig,
+        codec: Arc<dyn LlmCodec>,
+        options: WsOptions,
+    ) -> LlmResult<Arc<Self>> {
+        let socket = Socket::connect(&config.socket_config(&options))
+            .await
+            .map_err(map_socket_error)?;
+
+        let lanes = Arc::new(Mutex::new(LaneTable::new(config.limit)));
+        let shared = Arc::new(ConnectionShared::new(Arc::clone(&lanes)));
+        let connection = Arc::new(Self {
+            endpoint: config.endpoint.clone(),
+            http_endpoint: config.http_endpoint.clone(),
+            headers: config.headers.clone(),
+            socket: socket.handle(),
+            shared,
+            created: Instant::now(),
+            rotate_after: config.rotate_after,
+            cancel_remote: config.cancel_remote,
+            http: reqwest::Client::builder()
+                .timeout(config.http_timeout)
+                .build()
+                .map_err(|err| LlmError::WsConnect(format!("cannot build HTTP client: {err}")))?,
+        });
+
+        tokio::spawn(run_hub(socket, codec, Arc::clone(&connection)));
+        Ok(connection)
+    }
 
     /// True while the socket can still carry a turn and has not aged out.
     pub fn is_usable(&self) -> bool {
-        !self.closed.load(Ordering::Relaxed) && self.created.elapsed() < self.rotate_after
+        self.socket.is_open()
+            && !self.shared.is_closed()
+            && self.created.elapsed() < self.rotate_after
     }
 
     /// Time since the handshake completed.
@@ -385,12 +241,10 @@ impl WsConnection {
 
     /// Reserve a lane for one turn.
     pub fn acquire(&self, preferred: Option<&str>) -> LlmResult<WsLane> {
-        if self.closed.load(Ordering::Relaxed) {
+        if self.shared.is_closed() {
             let reason = self
-                .close_reason
-                .lock()
-                .ok()
-                .and_then(|reason| reason.clone())
+                .shared
+                .reason()
                 .unwrap_or_else(|| "connection closed".to_string());
             return Err(LlmError::WsClosed {
                 code: None,
@@ -398,7 +252,7 @@ impl WsConnection {
             });
         }
 
-        let table = Arc::clone(&self.lanes);
+        let table = Arc::clone(&self.shared.lanes);
         let (index, rx, stream_id) = {
             let mut guard = match table.lock() {
                 Ok(guard) => guard,
@@ -415,13 +269,15 @@ impl WsConnection {
     /// Send one `response.create` on `stream_id`.
     ///
     /// `type` and `stream_id` are stamped here because only the connection
-    /// knows which lane was actually granted.
+    /// knows which lane was actually granted. Sending is non-blocking: one turn
+    /// writes exactly one control frame, so a full outbound queue means the
+    /// writer task is wedged and reporting that beats hanging.
     pub fn send_create(
         &self,
         stream_id: Option<&str>,
         mut body: serde_json::Value,
     ) -> LlmResult<()> {
-        if self.closed.load(Ordering::Relaxed) {
+        if self.shared.is_closed() {
             return Err(LlmError::WsClosed {
                 code: None,
                 reason: "connection closed before send".to_string(),
@@ -449,11 +305,12 @@ impl WsConnection {
         }
 
         let text = serde_json::to_string(&body)?;
-        self.writer.send(WriterMsg::Text(text)).map_err(|_| {
-            LlmError::WsClosed {
-                code: None,
-                reason: "writer task is gone".to_string(),
-            }
+        self.socket.try_send(Outbound::Text(text)).map_err(|err| match err {
+            // The writer stopped draining: report instead of waiting forever.
+            SocketError::Backpressure { .. } => LlmError::StreamError(
+                "websocket outbound queue is full; the writer task is not draining".to_string(),
+            ),
+            other => map_socket_error(other),
         })
     }
 
@@ -562,8 +419,8 @@ impl WsConnection {
 
     /// Close the socket and fail any lane still waiting.
     pub fn close(&self) {
-        let _ = self.writer.send(WriterMsg::Close);
-        self.shutdown(LlmError::WsClosed {
+        self.socket.close();
+        self.shared.shutdown(LlmError::WsClosed {
             code: Some(1000),
             reason: "closed locally".to_string(),
         });
@@ -571,7 +428,7 @@ impl WsConnection {
 
     /// Named-lane usage, for metrics: `(in_flight, idle)`.
     pub fn lane_usage(&self) -> (usize, usize) {
-        match self.lanes.lock() {
+        match self.shared.lanes.lock() {
             Ok(table) => (table.in_flight(), table.idle()),
             Err(poisoned) => {
                 let table = poisoned.into_inner();
@@ -581,17 +438,126 @@ impl WsConnection {
     }
 }
 
-/// Map a tungstenite error onto the RFC 6455 close code it implies, so
-/// retryability follows the code table instead of the error text.
-fn close_code_of(error: &tokio_tungstenite::tungstenite::Error) -> Option<u16> {
-    use tokio_tungstenite::tungstenite::Error as WsError;
+/// The single consumer of the socket: parse a frame, route it to its lane, and
+/// publish the terminal reason exactly once.
+async fn run_hub(mut socket: Socket, codec: Arc<dyn LlmCodec>, connection: Arc<WsConnection>) {
+    let reason = loop {
+        match socket.recv().await {
+            Some(Ok(Inbound::Text(text))) => {
+                if let Err(error) = route(&connection, &codec, text.as_str()) {
+                    break error;
+                }
+            }
+            // A binary frame is data, not an error. Some gateways wrap JSON in
+            // binary frames, so a UTF-8 payload is routed like text; anything
+            // else cannot belong to the Responses protocol and is dropped with
+            // a warning instead of killing the socket (and its other lanes).
+            Some(Ok(Inbound::Binary(bytes))) => match std::str::from_utf8(&bytes) {
+                Ok(text) => {
+                    if let Err(error) = route(&connection, &codec, text) {
+                        break error;
+                    }
+                }
+                Err(_) => tracing::warn!(
+                    endpoint = connection.endpoint.as_str(),
+                    bytes = bytes.len(),
+                    "dropping a binary websocket frame that is not UTF-8"
+                ),
+            },
+            Some(Ok(Inbound::Closed(info))) => {
+                break LlmError::WsClosed {
+                    code: info.code,
+                    reason: info.reason,
+                }
+            }
+            // Ping/pong are already answered by the socket; they exist here to
+            // keep the match exhaustive without a wildcard.
+            Some(Ok(Inbound::Ping(_))) | Some(Ok(Inbound::Pong(_))) => {}
+            Some(Err(error)) => break map_socket_error(error),
+            None => {
+                break LlmError::WsClosed {
+                    code: None,
+                    reason: "stream ended".to_string(),
+                }
+            }
+        }
+    };
+
+    tracing::debug!(
+        endpoint = connection.endpoint.as_str(),
+        reason = %reason,
+        "websocket hub finished"
+    );
+    connection.shared.shutdown(reason);
+}
+
+/// Parse one text frame and hand it to its lane.
+fn route(
+    connection: &Arc<WsConnection>,
+    codec: &Arc<dyn LlmCodec>,
+    text: &str,
+) -> Result<(), LlmError> {
+    let frame = match codec.parse_ws_frame(text) {
+        Ok(Some(frame)) => frame,
+        // No WS support in this codec (or an empty frame): nothing a lane could
+        // use. Reported at debug level because a silent drop here is the
+        // hardest kind of "connected but nothing happens" to diagnose.
+        Ok(None) => {
+            tracing::debug!(
+                endpoint = connection.endpoint.as_str(),
+                "codec produced no frame for a websocket message"
+            );
+            return Ok(());
+        }
+        Err(err) => {
+            // A frame the codec cannot parse means the wire and the parser
+            // disagree; keeping the socket would corrupt every lane.
+            return Err(LlmError::WsClosed {
+                code: Some(1002),
+                reason: format!("unparseable frame: {err}"),
+            });
+        }
+    };
+
+    let stream_id = frame.stream_id.clone();
+    let delivered = connection
+        .shared
+        .lanes
+        .lock()
+        .map(|mut table| table.dispatch(stream_id.as_deref(), Ok(frame)))
+        .unwrap_or(false);
+    if !delivered {
+        tracing::debug!(
+            stream_id = stream_id.as_deref().unwrap_or("(default)"),
+            "dropping websocket frame with no active lane"
+        );
+    }
+    Ok(())
+}
+
+/// Map the socket error surface onto the client's error type.
+fn map_socket_error(error: SocketError) -> LlmError {
     match error {
-        WsError::ConnectionClosed => Some(1000),
-        WsError::AlreadyClosed => Some(1000),
-        WsError::Protocol(_) => Some(1002),
-        WsError::Capacity(_) => Some(1009),
-        WsError::Io(_) | WsError::Tls(_) => None,
-        _ => None,
+        SocketError::Connect(message) => LlmError::WsConnect(message),
+        SocketError::Proxy(message) => LlmError::ProxyError(message),
+        SocketError::Closed(info) => LlmError::WsClosed {
+            code: info.code,
+            reason: info.reason,
+        },
+        SocketError::Backpressure { queue } => {
+            LlmError::StreamError(format!("websocket {queue} queue overflow"))
+        }
+        SocketError::FrameTooLarge { size, max } => LlmError::StreamError(format!(
+            "websocket frame of {size} bytes exceeds the {max}-byte limit"
+        )),
+        SocketError::Io(message) => LlmError::WsClosed {
+            code: None,
+            reason: message,
+        },
+        SocketError::Timeout { phase, ms } => {
+            tracing::debug!(phase, ms, "websocket phase timed out");
+            LlmError::Timeout(ms)
+        }
     }
 }
 
@@ -599,9 +565,8 @@ fn close_code_of(error: &tokio_tungstenite::tungstenite::Error) -> Option<u16> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn config_debug_hides_credentials() {
-        let config = WsConnectConfig {
+    fn config() -> WsConnectConfig {
+        WsConnectConfig {
             endpoint: "wss://gw.test/v1/responses".to_string(),
             http_endpoint: "https://gw.test/v1/responses".to_string(),
             headers: vec![(
@@ -615,25 +580,70 @@ mod tests {
             limit: LaneLimit::default(),
             cancel_remote: false,
             http_timeout: Duration::from_secs(5),
-        };
-        let rendered = format!("{config:?}");
+        }
+    }
+
+    #[test]
+    fn config_debug_hides_credentials() {
+        let rendered = format!("{:?}", config());
         assert!(!rendered.contains("sk-secret"), "{rendered}");
         assert!(rendered.contains("header_count"));
     }
 
     #[test]
-    fn close_codes_follow_the_error_kind() {
-        use tokio_tungstenite::tungstenite::Error as WsError;
-        assert_eq!(close_code_of(&WsError::ConnectionClosed), Some(1000));
-        assert_eq!(close_code_of(&WsError::AlreadyClosed), Some(1000));
-        assert_eq!(
-            close_code_of(&WsError::Capacity(
-                tokio_tungstenite::tungstenite::error::CapacityError::MessageTooLong {
-                    size: 10,
-                    max_size: 1
-                }
-            )),
-            Some(1009)
-        );
+    fn the_socket_config_keeps_the_responses_behaviour() {
+        let socket = config().socket_config(&WsOptions::default());
+        assert_eq!(socket.url, "wss://gw.test/v1/responses");
+        assert_eq!(socket.overflow, OverflowPolicy::FailTurn);
+        assert_eq!(socket.tls, TlsPolicy::Verify);
+        assert_eq!(socket.inbound_capacity, LANE_BUFFER_DEPTH);
+        // Rotation stays on, at the profile's age.
+        assert!(socket
+            .aging
+            .expired(Duration::from_secs(60)));
+        assert!(!socket.aging.expired(Duration::from_secs(59)));
+    }
+
+    #[test]
+    fn the_tls_policy_travels_without_touching_the_connect_config() {
+        let options = WsOptions {
+            tls: TlsPolicy::AcceptInvalid,
+        };
+        let socket = config().socket_config(&options);
+        assert_eq!(socket.tls, TlsPolicy::AcceptInvalid);
+    }
+
+    #[test]
+    fn socket_errors_map_onto_the_client_error_set() {
+        assert!(matches!(
+            map_socket_error(SocketError::Connect("x".to_string())),
+            LlmError::WsConnect(_)
+        ));
+        assert!(matches!(
+            map_socket_error(SocketError::Proxy("x".to_string())),
+            LlmError::ProxyError(_)
+        ));
+        match map_socket_error(SocketError::Closed(
+            llm_suite_socket::CloseInfo::remote(Some(1011), "boom"),
+        )) {
+            LlmError::WsClosed { code, reason } => {
+                assert_eq!(code, Some(1011));
+                assert_eq!(reason, "boom");
+            }
+            other => panic!("expected WsClosed, got {other:?}"),
+        }
+        assert!(matches!(
+            map_socket_error(SocketError::Backpressure { queue: "inbound" }),
+            LlmError::StreamError(_)
+        ));
+        assert!(matches!(
+            map_socket_error(SocketError::Timeout {
+                phase: "upgrade",
+                ms: 42
+            }),
+            LlmError::Timeout(42)
+        ));
+        // Connect failures are retryable, a closed socket is not.
+        assert!(map_socket_error(SocketError::Connect("x".to_string())).is_retryable());
     }
 }

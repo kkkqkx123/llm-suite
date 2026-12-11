@@ -63,10 +63,18 @@ impl ToolCallState {
 
     /// Assemble the tool calls of the turn, in the order the calls are
     /// reported. The provider signature of a call rides on the call itself.
+    ///
+    /// Calls whose name was never announced are dropped (a name is required
+    /// to build a usable `LlmToolCall`). That is a real loss, not an idle
+    /// branch: on the WebSocket path it was the reason snapshot reconciliation
+    /// had to exist. Emit a warning with the count so the loss is attributable
+    /// instead of silent.
     pub fn assemble(&self) -> Vec<LlmToolCall> {
         let mut calls = Vec::new();
+        let mut unnamed = 0usize;
         for partial in self.calls.values() {
             let Some(name) = partial.name.clone() else {
+                unnamed += 1;
                 continue;
             };
             let id = partial.id.clone().unwrap_or_else(|| {
@@ -84,6 +92,13 @@ impl ToolCallState {
                 function: LlmFunctionCall { name, arguments },
                 thought_signature: partial.thought_signature.clone(),
             });
+        }
+        if unnamed > 0 {
+            tracing::warn!(
+                count = unnamed,
+                "dropped tool call fragments whose name was never announced; \
+                 arguments for these calls were never emitted downstream"
+            );
         }
         calls
     }

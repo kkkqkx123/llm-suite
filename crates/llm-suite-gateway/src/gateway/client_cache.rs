@@ -52,11 +52,12 @@ fn ws_fingerprint(profile: &LlmProfile) -> String {
     match profile.ws.as_ref() {
         None => "ws=off".to_string(),
         Some(ws) => format!(
-            "ws={}::lanes={}::rotate={}::cancel={}",
+            "ws={}::lanes={}::rotate={}::cancel={}::insecure={}",
             ws.is_enabled(),
             ws.lane_budget(),
             ws.rotate_after(),
-            ws.cancels_remote()
+            ws.cancels_remote(),
+            ws.accepts_invalid_certs()
         ),
     }
 }

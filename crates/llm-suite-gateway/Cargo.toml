@@ -14,6 +14,8 @@ mock = ["llm-suite-client/mock"]
 # WebSocket transport for OpenAI Responses profiles; forwards to the client
 # crate's socket stack so a host that never enables it does not compile it.
 ws = ["llm-suite-client/ws"]
+# Realtime voice sessions (live ASR/TTS/full-duplex) over the socket stack.
+realtime = ["dep:llm-suite-realtime"]
 
 [dependencies]
 llm-suite-auth.workspace = true
@@ -27,6 +29,7 @@ llm-suite-message.workspace = true
 llm-suite-proxy.workspace = true
 llm-suite-speech.workspace = true
 llm-suite-transcription.workspace = true
+llm-suite-realtime = { workspace = true, optional = true }
 llm-token.workspace = true
 llm-suite-types.workspace = true
 dashmap = { workspace = true }

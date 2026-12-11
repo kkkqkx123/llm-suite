@@ -127,6 +127,13 @@ pub struct LlmWsTransport {
     /// this is enabled. Defaults to `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cancel_remote: Option<bool>,
+    /// Accept invalid TLS certificates on the socket handshake. Only useful for
+    /// a local endpoint with a self-signed certificate (the same reason
+    /// `LlmHttpTransport::danger_accept_invalid_certs` exists); part of the
+    /// transport cache key, and enabling it logs a warning at client build
+    /// time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger_accept_invalid_certs: Option<bool>,
 }
 
 impl LlmWsTransport {
@@ -155,6 +162,7 @@ impl LlmWsTransport {
             && self.stream_id.is_none()
             && self.fallback_to_http.is_none()
             && self.cancel_remote.is_none()
+            && self.danger_accept_invalid_certs.is_none()
     }
 
     /// Rotation age, clamped to the server cap so a bad config cannot keep a
@@ -182,6 +190,11 @@ impl LlmWsTransport {
         self.cancel_remote == Some(true)
     }
 
+    /// True when the socket handshake should accept any certificate.
+    pub fn accepts_invalid_certs(&self) -> bool {
+        self.danger_accept_invalid_certs == Some(true)
+    }
+
     /// Overlay `over` on top of `self` field by field; `Some` wins.
     pub fn merge_over(&mut self, over: &LlmWsTransport) {
         if over.enabled.is_some() {
@@ -204,6 +217,9 @@ impl LlmWsTransport {
         }
         if over.cancel_remote.is_some() {
             self.cancel_remote = over.cancel_remote;
+        }
+        if over.danger_accept_invalid_certs.is_some() {
+            self.danger_accept_invalid_certs = over.danger_accept_invalid_certs;
         }
     }
 }

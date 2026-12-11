@@ -11,7 +11,7 @@
 use std::time::Duration;
 
 use llm_suite_client::client::LlmClientImpl;
-use llm_suite_client::ws::{WsConnectConfig, WsConnector, WsPool};
+use llm_suite_client::ws::{TlsPolicy, WsConnectConfig, WsConnector, WsOptions, WsPool};
 use llm_suite_codec::error::{LlmError, LlmResult};
 use llm_suite_codec::LlmCodec;
 use llm_suite_types::llm::{LlmProfile, LlmRequest};
@@ -73,12 +73,27 @@ pub(super) fn attach_ws(
         http_timeout: Duration::from_secs(profile.timeout.unwrap_or(60).max(1)),
     };
 
+    // A local endpoint with a self-signed certificate opts into an unverified
+    // handshake explicitly. Default stays `Verify` so production traffic is
+    // byte-for-byte unchanged; the warning is emitted once here, at build time.
+    let tls = if ws.accepts_invalid_certs() {
+        tracing::warn!(
+            profile_id = profile.id.as_str(),
+            endpoint = config.endpoint.as_str(),
+            "WebSocket TLS verification disabled for this profile (self-signed endpoint)"
+        );
+        TlsPolicy::AcceptInvalid
+    } else {
+        TlsPolicy::Verify
+    };
+
     tracing::debug!(
         profile_id = profile.id.as_str(),
         endpoint = config.endpoint.as_str(),
         rotate_after_secs = config.rotate_after.as_secs(),
         lane_budget = config.limit.named,
         fallback_to_http = ws.falls_back_to_http(),
+        tls_verify = matches!(tls, TlsPolicy::Verify),
         "profile routed over the WebSocket transport"
     );
 
@@ -89,7 +104,8 @@ pub(super) fn attach_ws(
         client_cache_key(profile),
         config,
         ws.falls_back_to_http(),
-    );
+    )
+    .with_options(WsOptions { tls });
     Ok(client.with_ws(connector))
 }
 

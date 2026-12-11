@@ -129,6 +129,41 @@ pub fn parse_stream_events(data: &str) -> LlmResult<Vec<MessageStreamEvent>> {
                 ));
             }
         }
+        Some("response.output_audio.delta") => {
+            // Audio output arrives as a base64 fragment carrying the output
+            // item id and index. The transcript, when present, rides on the
+            // separate `response.output_audio_transcript.delta` event and is
+            // emitted as a normal `Text` event below.
+            if let Some(delta) = json.get("delta").and_then(|v| v.as_str()) {
+                events.push(MessageStreamEvent::Audio(
+                    llm_suite_types::llm::MessageStreamAudio {
+                        data: delta.to_string(),
+                        format: "pcm".to_string(),
+                        item_id: json
+                            .get("item_id")
+                            .and_then(|v| v.as_str())
+                            .map(String::from),
+                        output_index: json
+                            .get("output_index")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0) as u32,
+                        transcript: None,
+                    },
+                ));
+            }
+        }
+        Some("response.output_audio_transcript.delta") => {
+            // Spoken text is text: it travels on the normal `Text` channel so
+            // hosts that only render text need no audio-aware branch.
+            if let Some(delta) = json.get("delta").and_then(|v| v.as_str()) {
+                events.push(MessageStreamEvent::Text(
+                    llm_suite_types::llm::MessageStreamText {
+                        snapshot: String::new(),
+                        text: delta.to_string(),
+                    },
+                ));
+            }
+        }
         Some("response.output_text.annotation.added") => {
             // The sources of a grounded answer travel on their own
             // channel so they never mix into the answer text.
@@ -270,6 +305,29 @@ pub fn parse_stream_events(data: &str) -> LlmResult<Vec<MessageStreamEvent>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_audio_delta_and_transcript_are_distinct_events() {
+        let audio = r#"{"type":"response.output_audio.delta","item_id":"msg_1","output_index":2,"delta":"UklGRg=="}"#;
+        let events = parse_stream_events(audio).expect("event must parse");
+        match events.into_iter().next() {
+            Some(MessageStreamEvent::Audio(a)) => {
+                assert_eq!(a.data, "UklGRg==");
+                assert_eq!(a.format, "pcm");
+                assert_eq!(a.item_id.as_deref(), Some("msg_1"));
+                assert_eq!(a.output_index, 2);
+                assert!(a.transcript.is_none());
+            }
+            other => panic!("expected Audio, got {other:?}"),
+        }
+
+        let transcript = r#"{"type":"response.output_audio_transcript.delta","delta":"hello"}"#;
+        let events = parse_stream_events(transcript).expect("event must parse");
+        match events.into_iter().next() {
+            Some(MessageStreamEvent::Text(t)) => assert_eq!(t.text, "hello"),
+            other => panic!("expected Text, got {other:?}"),
+        }
+    }
 
     #[test]
     fn streamed_tool_call_carries_the_provider_call_id() {

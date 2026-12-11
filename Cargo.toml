@@ -13,6 +13,8 @@ members = [
     "crates/llm-suite-token",
     "crates/llm-suite-message",
     "crates/llm-suite-codec",
+    "crates/llm-suite-socket",
+    "crates/llm-suite-realtime",
     "crates/llm-suite-client",
     "crates/llm-suite-config",
     "crates/llm-suite-discovery",
@@ -39,6 +41,8 @@ llm-suite-token = { version = "0.2.0", path = "crates/llm-suite-token" }
 llm-suite-message = { version = "0.2.0", path = "crates/llm-suite-message" }
 llm-suite-tool-call = { version = "0.2.0", path = "crates/llm-suite-tool-call" }
 llm-suite-codec = { version = "0.2.0", path = "crates/llm-suite-codec" }
+llm-suite-socket = { version = "0.2.0", path = "crates/llm-suite-socket" }
+llm-suite-realtime = { version = "0.2.0", path = "crates/llm-suite-realtime" }
 llm-suite-embedding = { version = "0.2.0", path = "crates/llm-suite-embedding" }
 llm-suite-rerank = { version = "0.2.0", path = "crates/llm-suite-rerank" }
 llm-suite-images = { version = "0.2.0", path = "crates/llm-suite-images" }
@@ -75,3 +79,8 @@ regex = "1"
 # same roots.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tokio-socks = "0.5"
+# Used by `llm-suite-socket` for one thing only: a certificate verifier for
+# the local-endpoint (`AcceptInvalid`) TLS policy. No provider feature is
+# enabled here on purpose — enabling one would fight the provider the HTTP
+# client already pulls in.
+rustls = { version = "0.23", default-features = false }

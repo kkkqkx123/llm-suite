@@ -153,33 +153,257 @@ pub struct MultipartBody {
 pub fn build_multipart(boundary: &str, parts: &[MultipartPart]) -> MultipartBody {
     let mut body = Vec::new();
     for part in parts {
-        body.extend_from_slice(b"--");
-        body.extend_from_slice(boundary.as_bytes());
-        body.extend_from_slice(b"\r\n");
-        body.extend_from_slice(b"Content-Disposition: form-data; name=\"");
-        body.extend_from_slice(sanitize_header_value(&part.name).as_bytes());
-        body.extend_from_slice(b"\"");
-        if let Some(filename) = part.filename.as_deref() {
-            body.extend_from_slice(b"; filename=\"");
-            body.extend_from_slice(sanitize_header_value(filename).as_bytes());
-            body.extend_from_slice(b"\"");
-        }
-        body.extend_from_slice(b"\r\n");
-        if let Some(content_type) = part.content_type.as_deref() {
-            body.extend_from_slice(b"Content-Type: ");
-            body.extend_from_slice(sanitize_header_value(content_type).as_bytes());
-            body.extend_from_slice(b"\r\n");
-        }
-        body.extend_from_slice(b"\r\n");
+        encode_part_header(&mut body, boundary, part);
         body.extend_from_slice(&part.body);
         body.extend_from_slice(b"\r\n");
     }
-    body.extend_from_slice(b"--");
-    body.extend_from_slice(boundary.as_bytes());
-    body.extend_from_slice(b"--\r\n");
+    append_final_boundary(&mut body, boundary);
     MultipartBody {
-        content_type: format!("multipart/form-data; boundary={boundary}"),
+        content_type: multipart_content_type(boundary),
         body,
+    }
+}
+
+/// The opening bytes of one part: the boundary line and headers, up to and
+/// including the blank line that precedes the payload. Shared with the
+/// streaming encoder so the two layouts cannot drift apart.
+fn encode_part_header(out: &mut Vec<u8>, boundary: &str, part: &MultipartPart) {
+    out.extend_from_slice(b"--");
+    out.extend_from_slice(boundary.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(b"Content-Disposition: form-data; name=\"");
+    out.extend_from_slice(sanitize_header_value(&part.name).as_bytes());
+    out.extend_from_slice(b"\"");
+    if let Some(filename) = part.filename.as_deref() {
+        out.extend_from_slice(b"; filename=\"");
+        out.extend_from_slice(sanitize_header_value(filename).as_bytes());
+        out.extend_from_slice(b"\"");
+    }
+    out.extend_from_slice(b"\r\n");
+    if let Some(content_type) = part.content_type.as_deref() {
+        out.extend_from_slice(b"Content-Type: ");
+        out.extend_from_slice(sanitize_header_value(content_type).as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+}
+
+fn append_final_boundary(out: &mut Vec<u8>, boundary: &str) {
+    out.extend_from_slice(b"--");
+    out.extend_from_slice(boundary.as_bytes());
+    out.extend_from_slice(b"--\r\n");
+}
+
+fn multipart_content_type(boundary: &str) -> String {
+    format!("multipart/form-data; boundary={boundary}")
+}
+
+/// Size above which a path-backed upload streams from disk instead of being
+/// read whole. 8 MiB keeps small files on the simpler, verified in-memory path.
+pub const STREAMING_THRESHOLD: u64 = 8 * 1024 * 1024;
+
+/// Sniff the container from the head of an open file and check it against the
+/// declaration, leaving the file positioned at 0 afterwards. Shared by both
+/// streaming body shapes so a mislabelled file fails before any request is sent.
+async fn verify_file_head(
+    file: &mut tokio::fs::File,
+    path: &str,
+    declared: AudioFormat,
+) -> Result<u64, AudioIoError> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let len = file
+        .metadata()
+        .await
+        .map_err(|source| AudioIoError::Read {
+            path: path.to_string(),
+            source,
+        })?
+        .len();
+    if len == 0 {
+        return Err(AudioIoError::Empty);
+    }
+    let mut head = [0u8; 64];
+    let read = file
+        .read(&mut head)
+        .await
+        .map_err(|source| AudioIoError::Read {
+            path: path.to_string(),
+            source,
+        })?;
+    verify_audio(declared, &head[..read])?;
+    file.seek(std::io::SeekFrom::Start(0))
+        .await
+        .map_err(|source| AudioIoError::Read {
+            path: path.to_string(),
+            source,
+        })?;
+    Ok(len)
+}
+
+/// A raw audio file streamed verbatim (no multipart framing), for providers
+/// like Deepgram that take the audio bytes as the request body directly.
+pub struct StreamingRawAudio {
+    content_type: &'static str,
+    file: tokio::fs::File,
+    len: u64,
+}
+
+impl StreamingRawAudio {
+    /// Prepare a raw streaming upload, sniffing the container first. Returns
+    /// `None` when the input is not a large local path.
+    pub async fn new(
+        input: &AudioInput,
+    ) -> Result<Option<Self>, AudioIoError> {
+        if !StreamingMultipart::should_stream(input)? {
+            return Ok(None);
+        }
+        let AudioSource::Path { path } = &input.source else {
+            return Ok(None);
+        };
+        let mut file = tokio::fs::File::open(path)
+            .await
+            .map_err(|source| AudioIoError::Read {
+                path: path.clone(),
+                source,
+            })?;
+        let len = verify_file_head(&mut file, path, input.format).await?;
+        Ok(Some(Self {
+            content_type: input.format.media_type(),
+            file,
+            len,
+        }))
+    }
+
+    pub fn content_type(&self) -> &'static str {
+        self.content_type
+    }
+
+    pub fn content_length(&self) -> u64 {
+        self.len
+    }
+
+    pub fn into_body(self) -> reqwest::Body {
+        use tokio_util::io::ReaderStream;
+        reqwest::Body::wrap_stream(ReaderStream::new(self.file))
+    }
+}
+
+/// A `multipart/form-data` body assembled from static byte segments and one
+/// file stream, without ever holding the file in memory.
+///
+/// The file part must be the **first** part (every OpenAI-compatible ASR
+/// endpoint probes the extension before anything else); its header is emitted
+/// in `preamble`, the file bytes stream between the segments, and all remaining
+/// text parts plus the closing boundary live in `epilogue`. The resulting wire
+/// bytes are identical to [`build_multipart`] over the same parts with the file
+/// bytes inlined — see the byte-equivalence test.
+pub struct StreamingMultipart {
+    content_type: String,
+    preamble: Vec<u8>,
+    epilogue: Vec<u8>,
+    file: tokio::fs::File,
+    file_len: u64,
+    path: String,
+}
+
+impl StreamingMultipart {
+    /// Prepare a streaming upload.
+    ///
+    /// `parts[0]` must be the file part; its `body` is ignored (the file at
+    /// `path` is streamed instead) while its headers are preserved. The first
+    /// 64 bytes of the file are sniffed and checked against `declared` before
+    /// seeking back to 0, so a mislabelled file fails before any request is sent.
+    pub async fn new(
+        boundary: &str,
+        parts: &[MultipartPart],
+        path: impl Into<String>,
+        declared: AudioFormat,
+    ) -> Result<Self, AudioIoError> {
+        let path = path.into();
+        let first = parts.first().ok_or(AudioIoError::Empty)?;
+        let mut file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|source| AudioIoError::Read {
+                path: path.clone(),
+                source,
+            })?;
+        // Sniff the container from the head without reading the whole file.
+        let file_len = verify_file_head(&mut file, &path, declared).await?;
+
+        let mut preamble = Vec::new();
+        encode_part_header(&mut preamble, boundary, first);
+        // The file part's payload is followed by a CRLF before the next
+        // boundary, just as the in-memory encoder emits after every body.
+        let mut epilogue = Vec::new();
+        epilogue.extend_from_slice(b"\r\n");
+        for part in &parts[1..] {
+            encode_part_header(&mut epilogue, boundary, part);
+            epilogue.extend_from_slice(&part.body);
+            epilogue.extend_from_slice(b"\r\n");
+        }
+        append_final_boundary(&mut epilogue, boundary);
+
+        Ok(Self {
+            content_type: multipart_content_type(boundary),
+            preamble,
+            epilogue,
+            file,
+            file_len,
+            path,
+        })
+    }
+
+    /// Exact body length: preamble + file bytes + epilogue. Set as
+    /// `Content-Length` so gateways rejecting chunked multipart still work and
+    /// oversized uploads can be refused before the stream is consumed.
+    pub fn content_length(&self) -> u64 {
+        self.preamble.len() as u64 + self.file_len + self.epilogue.len() as u64
+    }
+
+    pub fn content_type(&self) -> &str {
+        &self.content_type
+    }
+
+    /// Whether `input` names a local path larger than the streaming threshold.
+    /// Bytes sources and small files stay on the in-memory path.
+    pub fn should_stream(input: &AudioInput) -> Result<bool, AudioIoError> {
+        match &input.source {
+            AudioSource::Path { path } => {
+                let len = std::fs::metadata(path).map_err(|source| AudioIoError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+                Ok(len.len() > STREAMING_THRESHOLD)
+            }
+            // Only local paths can be streamed; the other variants either are
+            // already in memory or require provider-side resolution.
+            _ => Ok(false),
+        }
+    }
+
+    /// Turn the prepared segments into a reqwest body that streams the file.
+    ///
+    /// A mid-stream read error surfaces as a transport error and aborts the
+    /// request; the path is kept on the struct so the error context is
+    /// recoverable by the caller from the returned `AudioIoError` where it
+    /// matters (opening/sniffing), while stream-time failures are propagated
+    /// by reqwest unchanged.
+    pub fn into_body(self) -> reqwest::Body {
+        use futures::StreamExt;
+        use tokio_util::io::ReaderStream;
+
+        let preamble = bytes::Bytes::from(self.preamble);
+        let epilogue = bytes::Bytes::from(self.epilogue);
+        let file_stream = ReaderStream::new(self.file);
+        let stream = futures::stream::once(async move { Ok::<_, std::io::Error>(preamble) })
+            .chain(file_stream)
+            .chain(futures::stream::once(async move { Ok::<_, std::io::Error>(epilogue) }));
+        reqwest::Body::wrap_stream(stream)
+    }
+
+    /// Path being streamed, for error messages and tracing.
+    pub fn path(&self) -> &str {
+        &self.path
     }
 }
 
@@ -308,6 +532,74 @@ mod tests {
     #[test]
     fn boundaries_are_unique_per_call() {
         assert_ne!(new_boundary(), new_boundary());
+    }
+
+    fn temp_audio(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("llm-suite-stream-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write");
+        path
+    }
+
+    #[tokio::test]
+    async fn streaming_multipart_is_byte_identical_to_in_memory() {
+        let file_bytes = b"RIFF\x00\x00\x00\x00WAVEfmt data\x01\x02\x03".to_vec();
+        let path = temp_audio("equiv.wav", &file_bytes);
+        let parts = vec![
+            MultipartPart::file("file", "equiv.wav", "audio/wav", file_bytes.clone()),
+            MultipartPart::text("model", "whisper-1"),
+            MultipartPart::text("response_format", "json"),
+        ];
+        // The in-memory reference with the real bytes inlined.
+        let expected = build_multipart("bound", &parts);
+
+        // The streaming path ignores parts[0].body and reads the file instead.
+        let streaming = StreamingMultipart::new(
+            "bound",
+            &parts,
+            path.to_string_lossy(),
+            AudioFormat::Wav,
+        )
+        .await
+        .expect("prepare streaming");
+        let mut wire = streaming.preamble.clone();
+        wire.extend_from_slice(&file_bytes);
+        wire.extend_from_slice(&streaming.epilogue);
+
+        assert_eq!(wire, expected.body);
+        assert_eq!(streaming.content_type(), expected.content_type);
+        assert_eq!(streaming.content_length(), wire.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn streaming_multipart_rejects_a_mislabelled_file_before_sending() {
+        // ID3 is an MP3 magic header; declaring WAV must fail at sniff time.
+        let path = temp_audio("mislabelled.wav", b"ID3\x04\x00\x00");
+        let parts = vec![MultipartPart::file("file", "mislabelled.wav", "audio/wav", Vec::new())];
+        let result = StreamingMultipart::new(
+            "bound",
+            &parts,
+            path.to_string_lossy(),
+            AudioFormat::Wav,
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(AudioIoError::FormatMismatch {
+                declared: AudioFormat::Wav,
+                detected: AudioFormat::Mp3,
+            })
+        ));
+    }
+
+    #[test]
+    fn should_stream_only_large_local_paths() {
+        let path = temp_audio("small.wav", b"RIFF");
+        let small = AudioInput::path(path.to_string_lossy(), AudioFormat::Wav);
+        assert!(!StreamingMultipart::should_stream(&small).expect("small file"));
+        let inline = AudioInput::bytes(vec![0u8; (STREAMING_THRESHOLD + 1) as usize], AudioFormat::Pcm);
+        assert!(!StreamingMultipart::should_stream(&inline).expect("inline bytes"));
     }
 
     #[tokio::test]

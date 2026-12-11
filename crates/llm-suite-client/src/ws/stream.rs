@@ -23,7 +23,8 @@ use async_trait::async_trait;
 use llm_suite_codec::error::LlmError;
 use llm_suite_codec::LlmCodec;
 use llm_suite_types::llm::{
-    LlmRequest, MessageStreamEvent, MessageStreamText, MessageStreamToolCallDelta,
+    LlmRequest, MessageStreamEvent, MessageStreamText, MessageStreamToolCallDelta, WS_REPLAYED_KEY,
+    WS_WARMUP_KEY,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -54,6 +55,12 @@ pub struct WsMessageStream {
     connection: Arc<WsConnection>,
     /// The turn reached its terminal frame.
     finished: bool,
+    /// This turn only warmed request state (`generate: false`). Recorded on the
+    /// final message so hosts can account for the otherwise invisible tokens.
+    warmup: bool,
+    /// The stream recovered part of its answer from the terminal snapshot
+    /// instead of receiving it as deltas. See the module-level note.
+    replayed: bool,
 }
 
 impl WsMessageStream {
@@ -65,6 +72,7 @@ impl WsMessageStream {
         dead_loop_config: Option<&llm_suite_types::llm::DeadLoopDetectionConfig>,
         request: Arc<LlmRequest>,
     ) -> Self {
+        let warmup = request.conversation.as_ref().is_some_and(|c| c.is_warmup());
         Self {
             lane,
             codec,
@@ -79,6 +87,8 @@ impl WsMessageStream {
             request,
             connection,
             finished: false,
+            warmup,
+            replayed: false,
         }
     }
 
@@ -115,6 +125,7 @@ impl WsMessageStream {
                     name,
                     "websocket stream never announced a tool call; recovering it from the terminal snapshot"
                 );
+                self.replayed = true;
                 extra.push(MessageStreamEvent::ToolCallDelta(
                     MessageStreamToolCallDelta {
                         index,
@@ -140,6 +151,7 @@ impl WsMessageStream {
                         chars = content.len(),
                         "websocket stream delivered no text delta; recovering it from the terminal snapshot"
                     );
+                    self.replayed = true;
                     self.saw_text = true;
                     extra.push(MessageStreamEvent::Text(MessageStreamText {
                         text: content,
@@ -165,6 +177,29 @@ impl WsMessageStream {
         }
         events.extend(frame.events);
         self.pending_raw.extend(events);
+    }
+
+    /// Attach the transport-visibility flags to a turn's final message.
+    ///
+    /// Both flags account for tokens the caller cannot otherwise see:
+    /// warm-up emits no output, and a snapshot replay means intermediate
+    /// deltas were never delivered. Existing turns set neither, so their
+    /// message metadata is byte-for-byte unchanged.
+    fn decorate_final(&self, event: MessageStreamEvent) -> MessageStreamEvent {
+        if !self.warmup && !self.replayed {
+            return event;
+        }
+        let MessageStreamEvent::FinalMessage(mut final_message) = event else {
+            return event;
+        };
+        let metadata = final_message.message.metadata.get_or_insert_with(Default::default);
+        if self.warmup {
+            metadata.insert(WS_WARMUP_KEY.to_string(), serde_json::json!(true));
+        }
+        if self.replayed {
+            metadata.insert(WS_REPLAYED_KEY.to_string(), serde_json::json!(true));
+        }
+        MessageStreamEvent::FinalMessage(final_message)
     }
 
     /// Cancel the lane and, when configured, the server-side generation.
@@ -282,7 +317,7 @@ impl MessageStream for WsMessageStream {
                 Accumulated::Forwarded(event) => return Some(Ok(event)),
                 Accumulated::Finalized(event) => {
                     self.pending_end = true;
-                    return Some(Ok(event));
+                    return Some(Ok(self.decorate_final(event)));
                 }
                 Accumulated::Aborted(event) => {
                     self.done = true;

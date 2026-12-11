@@ -414,6 +414,66 @@ impl AudioUsage {
     }
 }
 
+/// Sample-level audio format for realtime streams.
+///
+/// [`AudioFormat`] names a *container* (`wav`/`mp3`), which is all an HTTP
+/// upload needs. A realtime socket moves raw PCM frames and needs the sample
+/// rate, bit depth and channel count to avoid the "wrong pitch" class of bugs.
+/// The library never resamples: a protocol's `required_format()` is checked at
+/// session start and a mismatch is reported to the host.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AudioStreamFormat {
+    /// Sample rate in Hz (e.g. 24000 for OpenAI Realtime, 16000 for Gemini).
+    pub sample_rate: u32,
+    /// Bits per sample (16 for PCM16).
+    pub bits_per_sample: u16,
+    /// Channel count (1 for the mono streams every provider expects).
+    pub channels: u16,
+    /// Codec/encoding name (`pcm_s16le`, `opus`, `mulaw`, …).
+    pub encoding: String,
+}
+
+impl AudioStreamFormat {
+    /// PCM16 little-endian, mono, at `sample_rate`.
+    pub fn pcm16(sample_rate: u32, channels: u16) -> Self {
+        Self {
+            sample_rate,
+            bits_per_sample: 16,
+            channels,
+            encoding: "pcm_s16le".to_string(),
+        }
+    }
+
+    /// OpenAI Realtime's required input/output format.
+    pub fn openai_realtime() -> Self {
+        Self::pcm16(24_000, 1)
+    }
+
+    /// Gemini Live's required input format.
+    pub fn gemini_input() -> Self {
+        Self::pcm16(16_000, 1)
+    }
+
+    /// True when `other` matches this format exactly.
+    pub fn matches(&self, other: &Self) -> bool {
+        self.sample_rate == other.sample_rate
+            && self.bits_per_sample == other.bits_per_sample
+            && self.channels == other.channels
+            && self.encoding.eq_ignore_ascii_case(&other.encoding)
+    }
+
+    /// Bytes per sample frame (one sample across all channels).
+    pub fn bytes_per_frame(&self) -> u16 {
+        (self.bits_per_sample / 8) * self.channels
+    }
+}
+
+impl Default for AudioStreamFormat {
+    fn default() -> Self {
+        Self::openai_realtime()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

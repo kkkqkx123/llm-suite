@@ -17,7 +17,8 @@ pub mod message;
 pub mod tool;
 
 pub use audio::{
-    AlignedUnit, AudioAlignment, AudioFormat, AudioInput, AudioOutput, AudioSource, AudioUsage,
+    AlignedUnit, AudioAlignment, AudioFormat, AudioInput, AudioOutput, AudioSource,
+    AudioStreamFormat, AudioUsage,
 };
 pub use common::{Id, Metadata, Timestamp};
 pub use error::{Error, Result};
