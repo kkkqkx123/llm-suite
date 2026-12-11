@@ -171,6 +171,12 @@ pub struct LlmProfile {
     /// provider definition. `None` keeps the default client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<super::LlmHttpTransport>,
+    /// Optional WebSocket transport tuning for `OPENAI_RESPONSE` endpoints.
+    /// `None` (or `enabled != true`) keeps the HTTP path, so existing
+    /// deployments are unaffected. Explicit fields win per field over the
+    /// referenced provider definition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws: Option<super::LlmWsTransport>,
     /// Optional per-profile environment overlay shadowing the process
     /// environment during auth resolution (keyed by variable name). Unioned
     /// with the definition map; profile keys win. Never carries secrets

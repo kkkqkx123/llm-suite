@@ -56,6 +56,18 @@ pub fn merge_request(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<Ll
         Some(serde_json::Value::Object(merged.into_iter().collect()))
     };
 
+    // WebSocket lane default: a request that pins no `conversation.stream_id`
+    // inherits the profile's default lane. Everything else in `conversation`
+    // (`previous_response_id`, `store`, `generate`) is strictly per-turn
+    // state and is never inherited — inheriting a parent response id across
+    // turns would silently chain unrelated conversations together.
+    if let Some(default_lane) = profile.ws.as_ref().and_then(|ws| ws.stream_id.clone()) {
+        let conversation = effective.conversation.get_or_insert_with(Default::default);
+        if conversation.stream_id.is_none() {
+            conversation.stream_id = Some(default_lane);
+        }
+    }
+
     Ok(effective)
 }
 

@@ -393,6 +393,7 @@ mod tests {
     #[test]
     fn a_tool_result_in_a_rich_block_needs_no_message_level_tool_call_id() {
         let mut request = llm_suite_types::llm::LlmRequest {
+            conversation: None,
             profile_id: "p1".to_string(),
             messages: Vec::new(),
             parameters: None,

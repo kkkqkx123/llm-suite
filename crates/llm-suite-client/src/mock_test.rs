@@ -4,6 +4,7 @@ use llm_suite_types::message::{LlmFunctionCall, MessageRole};
 
 fn request(profile_id: &str, text: &str) -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: profile_id.to_string(),
         messages: vec![Message {
             id: llm_suite_types::Id::new(),

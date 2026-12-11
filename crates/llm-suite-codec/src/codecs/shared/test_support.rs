@@ -6,6 +6,7 @@ use llm_suite_types::llm::{LlmFormat, LlmProfile};
 /// by the header and parameter merging tests.
 pub fn profile_with(auth_type: Option<&str>) -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: "p1".to_string(),
         name: "test".to_string(),
         format: LlmFormat::Anthropic,

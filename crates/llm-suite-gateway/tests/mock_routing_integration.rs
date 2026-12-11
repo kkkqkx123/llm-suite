@@ -19,6 +19,7 @@ fn profile(id: &str) -> LlmProfile {
 /// instead of burning the default exponential backoff chain.
 fn profile_with_retries(id: &str, max_retries: Option<u32>) -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: id.to_string(),
         name: id.to_string(),
         format: LlmFormat::OpenaiChat,
@@ -57,6 +58,7 @@ fn profile_with_retries(id: &str, max_retries: Option<u32>) -> LlmProfile {
 
 fn chat_request(profile_id: &str, text: &str) -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: profile_id.to_string(),
         messages: vec![user_text(text)],
         parameters: None,

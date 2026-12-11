@@ -12,6 +12,7 @@ use llm_suite_types::{AudioFormat, AudioInput};
 
 fn media_profile(id: &str, format: LlmFormat, base_url: &str, model: &str) -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: id.to_string(),
         name: id.to_string(),
         format,

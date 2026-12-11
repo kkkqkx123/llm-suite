@@ -95,4 +95,9 @@ pub struct LlmRequest {
     /// codec trait stays unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_headers: Option<crate::Metadata>,
+    /// WebSocket conversation linkage (`previous_response_id` / `stream_id` /
+    /// `store` / `generate`). Ignored by every HTTP path, so a host may set it
+    /// unconditionally on requests that can route either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<super::transport::WsConversation>,
 }

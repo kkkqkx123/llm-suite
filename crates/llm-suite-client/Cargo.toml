@@ -11,8 +11,22 @@ description = "Unified LLM client abstraction"
 default = []
 # Scripted mock client and bare-TCP HTTP mock for tests.
 mock = []
+# WebSocket transport (OpenAI Responses). Off by default: a host that never
+# enables it should not pay for the socket stack or its TLS roots.
+ws = [
+    "dep:tokio-tungstenite",
+    "dep:tokio-socks",
+    "dep:llm-suite-proxy",
+    "dep:dashmap",
+    "tokio/net",
+    "tokio/io-util",
+]
 
 [dependencies]
+dashmap = { workspace = true, optional = true }
+llm-suite-proxy = { workspace = true, optional = true }
+tokio-tungstenite = { workspace = true, optional = true }
+tokio-socks = { workspace = true, optional = true }
 llm-suite-codec.workspace = true
 llm-suite-token.workspace = true
 llm-suite-message.workspace = true

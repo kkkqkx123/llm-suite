@@ -65,6 +65,7 @@ mod tests {
 
     fn route_profile(route: &str) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "p1".to_string(),
             format: llm_suite_types::llm::LlmFormat::OpenaiChat,

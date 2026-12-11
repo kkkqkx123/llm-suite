@@ -29,6 +29,7 @@ pub(crate) fn text_msg(role: MessageRole, text: &str) -> Message {
 
 pub(crate) fn profile() -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: "p1".to_string(),
         name: "test".to_string(),
         format: llm_suite_types::llm::LlmFormat::OpenaiChat,
@@ -67,6 +68,7 @@ pub(crate) fn profile() -> LlmProfile {
 
 pub(crate) fn request_with_format(format: ToolCallProtocol) -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages: vec![
             text_msg(MessageRole::System, "You are a helper"),

@@ -11,6 +11,9 @@ description = "Request routing gateway for LLM clients"
 default = []
 # Mock-client routing for tests; forwards to llm-client's mock feature.
 mock = ["llm-suite-client/mock"]
+# WebSocket transport for OpenAI Responses profiles; forwards to the client
+# crate's socket stack so a host that never enables it does not compile it.
+ws = ["llm-suite-client/ws"]
 
 [dependencies]
 llm-suite-auth.workspace = true
@@ -36,9 +39,17 @@ tracing = { workspace = true }
 [dev-dependencies]
 llm-suite-client = { workspace = true, features = ["mock"] }
 async-trait = { workspace = true }
+futures = { workspace = true }
+tokio = { workspace = true, features = ["net", "io-util"] }
+tokio-tungstenite = { workspace = true }
 
 # `mock_routing_integration` uses `LlmGateway::register_mock`, which only
 # exists under the `mock` feature; skip the test target otherwise.
 [[test]]
 name = "mock_routing_integration"
 required-features = ["mock"]
+
+# `ws_integration` needs the WebSocket transport compiled in.
+[[test]]
+name = "ws_integration"
+required-features = ["ws"]

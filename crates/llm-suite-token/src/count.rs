@@ -376,6 +376,7 @@ mod tests {
     #[test]
     fn test_estimate_request_tokens() {
         let req = LlmRequest {
+            conversation: None,
             profile_id: "default".to_string(),
             messages: vec![
                 text_message(MessageRole::System, "You are a helper"),
@@ -424,6 +425,7 @@ mod tests {
     #[test]
     fn request_override_wins_over_defaults() {
         let mut req = LlmRequest {
+            conversation: None,
             profile_id: "default".to_string(),
             messages: vec![
                 text_message(MessageRole::System, "You are a helper"),

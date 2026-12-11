@@ -70,3 +70,8 @@ sha2 = "0.10"
 base64 = "0.23"
 rand = "0.10"
 regex = "1"
+# WebSocket transport, compiled only through `llm-suite-client/ws`. The
+# TLS feature matches the workspace rustls stack so both clients trust the
+# same roots.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+tokio-socks = "0.5"

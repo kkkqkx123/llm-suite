@@ -18,6 +18,7 @@ use llm_suite_types::llm::{LlmFormat, LlmRequest};
 
 fn http_profile(id: &str, base_url: &str, max_retries: u32) -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: id.to_string(),
         name: id.to_string(),
         format: LlmFormat::OpenaiChat,
@@ -56,6 +57,7 @@ fn http_profile(id: &str, base_url: &str, max_retries: u32) -> LlmProfile {
 
 fn chat_request(profile_id: &str, text: &str) -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: profile_id.to_string(),
         messages: vec![user_text(text)],
         parameters: None,

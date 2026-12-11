@@ -111,6 +111,7 @@ mod tests {
 
     fn request_with(messages: Vec<llm_suite_types::message::Message>) -> LlmRequest {
         LlmRequest {
+            conversation: None,
             profile_id: "p1".to_string(),
             messages,
             parameters: None,

@@ -5,6 +5,7 @@ use llm_suite_types::message::{Message, MessageContentValue, MessageRole};
 
 pub fn count_profile() -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: "p1".to_string(),
         name: "test".to_string(),
         format: LlmFormat::OpenaiResponse,
@@ -43,6 +44,7 @@ pub fn count_profile() -> LlmProfile {
 
 pub fn count_request() -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages: vec![Message {
             id: llm_suite_types::Id::new(),
@@ -86,6 +88,7 @@ pub fn request_body(req: &reqwest::Request) -> serde_json::Value {
 
 pub fn minimal_request() -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: "p".to_string(),
         messages: Vec::new(),
         parameters: None,

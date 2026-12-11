@@ -26,6 +26,23 @@ pub fn split_system_and_history(request: &LlmRequest) -> LlmResult<(String, Vec<
 
 /// Build the request body (separated from the HTTP layer for testability).
 pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde_json::Value> {
+    let mut body = build_common_body(request, profile)?;
+
+    if request.stream == Some(true) {
+        body["stream"] = serde_json::json!(true);
+    }
+
+    Ok(body)
+}
+
+/// Everything the two transports share: model, input, instructions,
+/// generation parameters, tools and the custom-body merge.
+///
+/// Deliberately transports-neutral: no `stream` flag (HTTP only) and no
+/// `stream_id` / `previous_response_id` / `store` / `generate` (WebSocket
+/// only). `POST /responses` rejects unknown fields, so leaking one transport's
+/// flags into the other's body is a hard failure, not a cosmetic one.
+pub fn build_common_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde_json::Value> {
     let use_text_mode = super::super::shared::is_text_mode(request);
     let (instructions, history) = split_system_and_history(request)?;
 
@@ -36,10 +53,6 @@ pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde
 
     if !instructions.is_empty() {
         body["instructions"] = serde_json::json!(instructions);
-    }
-
-    if request.stream == Some(true) {
-        body["stream"] = serde_json::json!(true);
     }
 
     let generation = super::super::shared::resolve_generation(request, profile)?;

@@ -204,6 +204,7 @@ mod tests {
 
     fn valid_profile() -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "test".to_string(),
             format: LlmFormat::OpenaiChat,

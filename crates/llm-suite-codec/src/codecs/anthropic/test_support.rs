@@ -5,6 +5,7 @@ use llm_suite_types::message::{Message, MessageContent, MessageContentValue, Mes
 
 pub fn profile() -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: "p1".to_string(),
         name: "test".to_string(),
         format: LlmFormat::Anthropic,
@@ -58,6 +59,7 @@ pub fn msg(role: MessageRole, text: &str) -> Message {
 
 pub fn request(messages: Vec<Message>, params: Option<serde_json::Value>) -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages,
         parameters: params,

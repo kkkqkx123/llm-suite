@@ -67,9 +67,52 @@ pub enum LlmError {
     /// Establishing or using the configured proxy failed.
     #[error("Proxy error: {0}")]
     ProxyError(String),
+
+    /// The WebSocket handshake failed (DNS, TLS, proxy tunnel, or an
+    /// `Upgrade` rejection). Nothing was written to the socket, so retrying
+    /// on a fresh connection is always safe.
+    #[error("WebSocket connect failed: {0}")]
+    WsConnect(String),
+
+    /// The socket closed while a response was in flight. `code` is the RFC
+    /// 6455 close code when the peer sent one (`None` for a transport reset).
+    /// Retryability depends on the code: see `is_retryable`.
+    #[error("WebSocket closed (code {code:?}): {reason}")]
+    WsClosed { code: Option<u16>, reason: String },
+
+    /// A second turn was submitted on a lane whose previous response has not
+    /// finished. The server serializes one lane FIFO, so this is a caller bug,
+    /// never a transient condition.
+    #[error("WebSocket lane busy: {0}")]
+    WsLaneBusy(String),
+
+    /// The server no longer holds `previous_response_id`. With `store=false`
+    /// (the default, and the only ZDR-compatible mode) the chain lives in the
+    /// connection-local cache and disappears with the connection.
+    ///
+    /// Deliberately not retryable: recovering means re-sending the full input,
+    /// which costs the caller tokens and must be their explicit decision.
+    #[error("WebSocket previous response not found: {0}")]
+    PreviousResponseNotFound(String),
+
+    /// The per-connection lane budget is exhausted (16 in-flight / 32 named
+    /// `stream_id` values). Retryable by moving to another connection.
+    #[error("WebSocket lane limit reached")]
+    WsLaneLimitReached,
 }
 
 impl LlmError {
+    /// Close codes worth retrying after. 1001 (going away), 1005/1006
+    /// (no status / abnormal closure), 1011 (internal error), 1012 (service
+    /// restart), 1013 (try again later) and 1015 (TLS handshake failure) all
+    /// mean "the connection ended, a new one may work". 1000 (normal), 1002
+    /// (protocol error), 1003 (unsupported data), 1007 (invalid payload),
+    /// 1008 (policy violation), 1009 (too big) and 1010 (mandatory extension)
+    /// describe a condition a reconnect would hit again.
+    fn ws_close_code_is_retryable(code: Option<u16>) -> bool {
+        matches!(code, Some(1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1015) | None)
+    }
+
     pub fn is_retryable(&self) -> bool {
         match self {
             LlmError::HttpError(e) => e.is_timeout() || e.is_connect() || e.is_request(),
@@ -78,6 +121,8 @@ impl LlmError {
             LlmError::ProviderError { status, .. } => matches!(status, Some(429) | Some(500..=599)),
             LlmError::Timeout(_) | LlmError::StreamError(_) | LlmError::RateLimited { .. } => true,
             LlmError::CircuitOpen | LlmError::ProxyError(_) => false,
+            LlmError::WsConnect(_) | LlmError::WsLaneLimitReached => true,
+            LlmError::WsClosed { code, .. } => Self::ws_close_code_is_retryable(*code),
             LlmError::Cancelled
             | LlmError::SerializationError(_)
             | LlmError::ConfigError(_)
@@ -87,7 +132,9 @@ impl LlmError {
             | LlmError::AuthError(_)
             | LlmError::ToolNotFound(_)
             | LlmError::InvalidResponse(_)
-            | LlmError::ContextLengthExceeded(_) => false,
+            | LlmError::ContextLengthExceeded(_)
+            | LlmError::WsLaneBusy(_)
+            | LlmError::PreviousResponseNotFound(_) => false,
         }
     }
 
@@ -114,6 +161,11 @@ impl LlmError {
             LlmError::RateLimited { .. } => "rate_limited",
             LlmError::CircuitOpen => "circuit_open",
             LlmError::ProxyError(_) => "proxy_error",
+            LlmError::WsConnect(_) => "ws_connect",
+            LlmError::WsClosed { .. } => "ws_closed",
+            LlmError::WsLaneBusy(_) => "ws_lane_busy",
+            LlmError::PreviousResponseNotFound(_) => "ws_prev_not_found",
+            LlmError::WsLaneLimitReached => "ws_lane_limit",
         }
     }
 
@@ -317,5 +369,88 @@ mod tests {
             "stream_error"
         );
         assert_eq!(LlmError::CircuitOpen.metric_class(), "circuit_open");
+    }
+
+    #[test]
+    fn ws_connect_and_lane_limit_are_retryable() {
+        // Nothing reached the server in either case, so a new connection is
+        // always a legitimate retry.
+        assert!(LlmError::WsConnect("dns".to_string()).is_retryable());
+        assert!(LlmError::WsLaneLimitReached.is_retryable());
+    }
+
+    #[test]
+    fn ws_close_retryability_follows_the_close_code() {
+        for code in [Some(1001), Some(1005), Some(1006), Some(1011), None] {
+            assert!(
+                LlmError::WsClosed {
+                    code,
+                    reason: "closed".to_string(),
+                }
+                .is_retryable(),
+                "close code {code:?} must be retryable"
+            );
+        }
+        // A protocol or policy violation would hit the same wall again.
+        for code in [Some(1000), Some(1002), Some(1008), Some(1009)] {
+            assert!(
+                !LlmError::WsClosed {
+                    code,
+                    reason: "closed".to_string(),
+                }
+                .is_retryable(),
+                "close code {code:?} must not be retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn ws_semantic_errors_are_not_retryable() {
+        // A busy lane and a lost `previous_response_id` are caller decisions,
+        // not transient transport conditions: retrying them silently would
+        // duplicate work or duplicate billing.
+        assert!(!LlmError::WsLaneBusy("lane-1".to_string()).is_retryable());
+        assert!(!LlmError::PreviousResponseNotFound("resp_1".to_string()).is_retryable());
+    }
+
+    #[test]
+    fn ws_errors_have_distinct_metric_classes() {
+        assert_eq!(
+            LlmError::WsConnect("x".to_string()).metric_class(),
+            "ws_connect"
+        );
+        assert_eq!(
+            LlmError::WsClosed {
+                code: Some(1006),
+                reason: String::new()
+            }
+            .metric_class(),
+            "ws_closed"
+        );
+        assert_eq!(
+            LlmError::WsLaneBusy("x".to_string()).metric_class(),
+            "ws_lane_busy"
+        );
+        assert_eq!(
+            LlmError::PreviousResponseNotFound("x".to_string()).metric_class(),
+            "ws_prev_not_found"
+        );
+        assert_eq!(LlmError::WsLaneLimitReached.metric_class(), "ws_lane_limit");
+    }
+
+    #[test]
+    fn ws_errors_are_not_context_length() {
+        for err in [
+            LlmError::WsConnect("x".to_string()),
+            LlmError::WsClosed {
+                code: None,
+                reason: "x".to_string(),
+            },
+            LlmError::WsLaneBusy("x".to_string()),
+            LlmError::PreviousResponseNotFound("x".to_string()),
+            LlmError::WsLaneLimitReached,
+        ] {
+            assert!(!err.is_context_length_exceeded(), "{err:?}");
+        }
     }
 }

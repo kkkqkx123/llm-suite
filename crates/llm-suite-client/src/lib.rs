@@ -11,6 +11,8 @@ pub mod token_stream;
 pub mod http_mock;
 #[cfg(feature = "mock")]
 pub mod mock;
+#[cfg(feature = "ws")]
+pub mod ws;
 
 pub use circuit::{CircuitBreaker, CircuitBreakerConfig};
 pub use client::{FetchHook, LlmClient, RetryObserver};
@@ -24,3 +26,5 @@ pub use token_stream::{
     LlmMetricsSink, SharedLlmMetricsSink, SharedTokenUsageSink, TokenRecordingStream,
     TokenUsageSink,
 };
+#[cfg(feature = "ws")]
+pub use ws::{WsConnectConfig, WsConnection, WsConnector, WsMessageStream, WsPool};

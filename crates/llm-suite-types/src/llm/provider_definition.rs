@@ -62,6 +62,10 @@ pub struct LlmProviderDefinition {
     /// this provider. A profile-level `transport` overlays these per field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transport: Option<super::LlmHttpTransport>,
+    /// Default WebSocket transport tuning shared by profiles on this provider.
+    /// A profile-level `ws` overlays these per field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws: Option<super::LlmWsTransport>,
     /// Default environment overlay shadowed by the profile-level `env`
     /// (profile keys win). Consulted during auth resolution before the
     /// process environment.

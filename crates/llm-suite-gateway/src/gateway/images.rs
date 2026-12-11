@@ -82,6 +82,7 @@ mod tests {
 
     fn profile() -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "p1".to_string(),
             format: LlmFormat::OpenaiChat,

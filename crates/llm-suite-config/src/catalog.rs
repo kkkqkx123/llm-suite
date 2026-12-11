@@ -65,6 +65,7 @@ mod tests {
 
     fn test_profile(model: &str, provider_id: Option<&str>) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p".to_string(),
             name: "p".to_string(),
             format: LlmFormat::OpenaiChat,

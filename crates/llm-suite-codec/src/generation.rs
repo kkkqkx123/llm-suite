@@ -54,6 +54,7 @@ mod tests {
         parameters: Option<serde_json::Value>,
     ) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "test".to_string(),
             format,
@@ -95,6 +96,7 @@ mod tests {
         parameters: Option<serde_json::Value>,
     ) -> LlmRequest {
         LlmRequest {
+            conversation: None,
             profile_id: "p1".to_string(),
             messages: Vec::new(),
             parameters,

@@ -425,6 +425,7 @@ mod tests {
 
     fn profile_with_auth() -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "p1".to_string(),
             format: llm_suite_types::llm::LlmFormat::OpenaiChat,

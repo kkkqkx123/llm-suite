@@ -32,14 +32,33 @@ pub fn client_cache_prefix(profile_id: &str) -> String {
 /// per-request overrides apply after the cached client is fetched.
 pub fn client_cache_key(profile: &LlmProfile) -> String {
     format!(
-        "{}{}::{}::{}::{}::{}",
+        "{}{}::{}::{}::{}::{}::{}",
         client_cache_prefix(&profile.id),
         profile.model,
         proxy_fingerprint(profile),
         profile.no_proxy.as_deref().unwrap_or(&[]).join(","),
         auth_fingerprint(profile),
-        transport_fingerprint(profile)
+        transport_fingerprint(profile),
+        ws_fingerprint(profile)
     )
+}
+
+/// Stable rendering of the WebSocket transport knobs.
+///
+/// A pooled socket is bound to the lane budget and rotation age it was opened
+/// with, so changing either must open a fresh socket instead of silently
+/// reusing one that no longer matches the profile.
+fn ws_fingerprint(profile: &LlmProfile) -> String {
+    match profile.ws.as_ref() {
+        None => "ws=off".to_string(),
+        Some(ws) => format!(
+            "ws={}::lanes={}::rotate={}::cancel={}",
+            ws.is_enabled(),
+            ws.lane_budget(),
+            ws.rotate_after(),
+            ws.cancels_remote()
+        ),
+    }
 }
 
 /// Stable non-secret digest of the effective proxy address.
@@ -169,7 +188,7 @@ impl LlmGateway {
         )
         .map_err(|err| LlmError::ProxyError(err.to_string()))?;
 
-        let client_impl = Arc::new(self.build_client(client, codec, profile));
+        let client_impl = Arc::new(self.build_client(client, codec, profile)?);
         self.clients.insert(key, client_impl.clone());
         Ok(client_impl)
     }
@@ -185,13 +204,20 @@ impl LlmGateway {
         client: reqwest::Client,
         codec: Arc<dyn llm_suite_codec::LlmCodec>,
         profile: &LlmProfile,
-    ) -> LlmClientImpl {
-        let mut impl_client = LlmClientImpl::new(client, codec, profile.clone());
+    ) -> LlmResult<LlmClientImpl> {
+        let mut impl_client = LlmClientImpl::new(client, codec.clone(), profile.clone());
         if let Some(hook) = self.fetch_hook {
             impl_client = impl_client.with_fetch_hook(hook);
         }
+        // The socket is attached here, once per (profile, transport) pair, so
+        // the per-turn decision stays a field lookup instead of a config read.
+        #[cfg(feature = "ws")]
+        {
+            self.validate_ws_profile(profile, &codec)?;
+            impl_client = super::ws::attach_ws(impl_client, profile, &codec, &self.ws_pool)?;
+        }
         let Some(metrics) = self.token_metrics.as_ref() else {
-            return impl_client;
+            return Ok(impl_client);
         };
         let metrics = Arc::clone(metrics);
         let model = profile.model.clone();
@@ -199,7 +225,7 @@ impl LlmGateway {
         let provider_id = profile.provider_id.clone();
         let format = profile.format.clone();
         let accounting = llm_token::token_accounting(&format);
-        impl_client.with_retry_observer(Arc::new(move |_descriptor| {
+        Ok(impl_client.with_retry_observer(Arc::new(move |_descriptor| {
             metrics.record_retry(&llm_token::LlmCallContext {
                 model: Some(model.clone()),
                 profile_id: Some(profile_id.clone()),
@@ -208,13 +234,17 @@ impl LlmGateway {
                 execution_id: None,
                 accounting,
             });
-        }))
+        })))
     }
 
     /// Drop every cached client that belongs to the given profile id.
     pub(super) fn evict_clients_for_profile(&self, profile_id: &str) {
         let prefix = client_cache_prefix(profile_id);
         self.clients.retain(|key, _| !key.starts_with(&prefix));
+        // Sockets carry the old credential and the old endpoint: leaving them
+        // behind would keep talking to the previous login after a rotation.
+        #[cfg(feature = "ws")]
+        self.ws_pool.evict_prefix(&prefix);
     }
 
     /// Public alias of `evict_clients_for_profile` for hosts that evict
@@ -231,6 +261,7 @@ mod tests {
 
     fn test_profile() -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "p1".to_string(),
             format: llm_suite_types::llm::LlmFormat::OpenaiChat,

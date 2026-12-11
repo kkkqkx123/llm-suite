@@ -44,6 +44,13 @@ pub struct LlmClientImpl {
     /// `extra_headers` so it observes the final headers; intended for
     /// tests and middleware that cannot be expressed as headers.
     fetch_hook: Option<FetchHook>,
+    /// WebSocket transport for this profile, when the host enabled it.
+    ///
+    /// Held as a *connector* rather than a connection so nothing is dialled
+    /// until the first stream: a profile that only ever generates without
+    /// streaming never opens a socket.
+    #[cfg(feature = "ws")]
+    ws: Option<crate::ws::WsConnector>,
 }
 
 /// Rewrites a codec-built request before it is sent (custom fetch escape
@@ -61,7 +68,26 @@ impl LlmClientImpl {
             profile,
             retry_observer: None,
             fetch_hook: None,
+            #[cfg(feature = "ws")]
+            ws: None,
         }
+    }
+
+    /// Route `generate_stream` over a WebSocket when the profile enables it.
+    ///
+    /// The connector is inert until the first stream, so this never dials
+    /// eagerly. `generate` and `count_tokens` stay on HTTP by design: the
+    /// socket only carries the streaming create path.
+    #[cfg(feature = "ws")]
+    pub fn with_ws(mut self, connector: crate::ws::WsConnector) -> Self {
+        self.ws = Some(connector);
+        self
+    }
+
+    /// True when this client was configured with a WebSocket transport.
+    #[cfg(feature = "ws")]
+    pub fn has_ws(&self) -> bool {
+        self.ws.is_some()
     }
 
     /// Attach an observer notified on every scheduled retry attempt.
@@ -208,6 +234,20 @@ fn retry_after_header(response: &reqwest::Response) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// True when a WebSocket failure happened before anything reached the server.
+///
+/// Only these failures may degrade to HTTP: the handshake never completed, or
+/// no lane was granted. A close after `response.create` is *not* in this set —
+/// the server is already generating, so a second HTTP attempt would duplicate
+/// the call and its cost.
+#[cfg(feature = "ws")]
+fn is_pre_send_failure(error: &LlmError) -> bool {
+    matches!(
+        error,
+        LlmError::WsConnect(_) | LlmError::WsLaneLimitReached | LlmError::ProxyError(_)
+    )
+}
+
 impl LlmClientImpl {
     async fn generate_inner(
         &self,
@@ -260,6 +300,29 @@ impl LlmClientImpl {
         request: &LlmRequest,
         cancel: Option<CancellationToken>,
     ) -> LlmResult<Box<dyn MessageStream>> {
+        // WebSocket first: when the profile opted in, the HTTP path below is
+        // only reachable through an explicit, pre-send fallback.
+        #[cfg(feature = "ws")]
+        if let Some(connector) = self.ws.as_ref() {
+            match self.ws_stream_inner(connector, request, cancel.clone()).await {
+                Ok(stream) => return Ok(stream),
+                Err(error) => {
+                    // Fallback is only safe before anything reached the
+                    // server. Once `response.create` is written, retrying over
+                    // HTTP would bill the caller for two generations.
+                    if connector.falls_back_to_http() && is_pre_send_failure(&error) {
+                        tracing::warn!(
+                            profile_id = self.profile.id.as_str(),
+                            error = %error,
+                            "websocket unavailable, falling back to HTTP for this turn"
+                        );
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+
         let mut stream_request = request.clone();
         stream_request.stream = Some(true);
 
@@ -306,8 +369,110 @@ impl LlmClientImpl {
         )))
     }
 
-    /// Execute token counting for a request: provider count-tokens API
-    /// first, local estimation as fallback. Transport execution lives
+    /// One WebSocket turn: reserve a lane, write `response.create`, and hand
+    /// the lane to a `WsMessageStream`.
+    ///
+    /// Every failure here happens *before* the request is on the wire, which
+    /// is what makes the caller's pre-send fallback and retry safe.
+    #[cfg(feature = "ws")]
+    async fn ws_stream_inner(
+        &self,
+        connector: &crate::ws::WsConnector,
+        request: &LlmRequest,
+        cancel: Option<CancellationToken>,
+    ) -> LlmResult<Box<dyn MessageStream>> {
+        let mut stream_request = request.clone();
+        stream_request.stream = Some(true);
+
+        // The body is built before connecting so an unsupported format fails
+        // without spending a handshake.
+        let body = self.codec.build_ws_body(&stream_request, &self.profile)?;
+        let connection = connector.connect(self.codec.clone()).await?;
+
+        let preferred = stream_request
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.stream_id.clone());
+        let lane = connection.acquire(preferred.as_deref())?;
+        let stream_id = lane.guard.stream_id().map(str::to_string);
+        // On failure the lane is dropped here, which releases it immediately.
+        connection.send_create(stream_id.as_deref(), body)?;
+
+        // Cloned before the request is moved into the stream: the borrow of
+        // `dead_loop_detection` would otherwise outlive it.
+        let dead_loop_detection = stream_request.dead_loop_detection.clone();
+        Ok(Box::new(crate::ws::WsMessageStream::new(
+            lane,
+            connection,
+            self.codec.clone(),
+            cancel,
+            dead_loop_detection.as_ref(),
+            std::sync::Arc::new(stream_request),
+        )))
+    }
+
+    /// Pre-warm the request state on the socket (`generate: false`).
+    ///
+    /// Returns the prepared response id, which the next turn can pass as
+    /// `conversation.previous_response_id`; the warm-up itself emits no
+    /// output. Kept off the `generate_stream` path on purpose: warming is a
+    /// host policy, not a request semantic, and it does consume tokens.
+    #[cfg(feature = "ws")]
+    pub async fn warmup(&self, request: &LlmRequest) -> LlmResult<Option<String>> {
+        let connector = self.ws.as_ref().ok_or_else(|| {
+            LlmError::ConfigError(format!(
+                "Profile '{}' has no WebSocket transport to warm up",
+                self.profile.id
+            ))
+        })?;
+        let body = self.codec.build_ws_body(request, &self.profile)?;
+        let connection = connector.connect(self.codec.clone()).await?;
+        connection.warmup(body, self.build_timeout()).await
+    }
+
+    /// Compact the current input window (`POST /responses/compact`).
+    ///
+    /// Compaction is an HTTP call even for a WebSocket profile. The returned
+    /// value is the compacted window; send it as `input` on a new chain
+    /// (omit `previous_response_id`) instead of trimming it locally.
+    pub async fn compact(&self, request: &LlmRequest) -> LlmResult<serde_json::Value> {
+        let http_request = self
+            .codec
+            .build_compact_request(request, &self.profile)?
+            .ok_or_else(|| {
+                LlmError::ConfigError(format!(
+                    "Profile '{}' (format {:?}) has no compaction endpoint",
+                    self.profile.id, self.profile.format
+                ))
+            })?;
+        let http_request = self.finalize_request(http_request, request);
+        let timeout_dur = self.build_timeout();
+        let response = tokio::time::timeout(timeout_dur, self.client.execute(http_request))
+            .await
+            .map_err(|_| LlmError::Timeout(timeout_dur.as_millis() as u64))?
+            .map_err(|err| {
+                if err.is_timeout() {
+                    LlmError::Timeout(timeout_dur.as_millis() as u64)
+                } else {
+                    LlmError::HttpError(err)
+                }
+            })?;
+
+        let status = response.status();
+        let retry_after = retry_after_header(&response);
+        let body = response.text().await?;
+        if !status.is_success() {
+            return Err(Self::map_http_error(
+                status,
+                &body,
+                timeout_dur.as_millis() as u64,
+                retry_after.as_deref(),
+            ));
+        }
+        serde_json::from_str(&body).map_err(LlmError::SerializationError)
+    }
+
+    /// Execute token counting for a request: provider count-tokens API    /// first, local estimation as fallback. Transport execution lives
     /// here with the rest of the HTTP paths; `token::count` only owns
     /// the pure estimation fallback.
     async fn count_tokens_inner(
@@ -462,6 +627,7 @@ mod tests {
 
     fn profile(id: &str) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: id.to_string(),
             name: id.to_string(),
             format: LlmFormat::OpenaiChat,
@@ -723,6 +889,7 @@ mod tests {
 
     fn test_request(profile_id: &str) -> LlmRequest {
         LlmRequest {
+            conversation: None,
             profile_id: profile_id.to_string(),
             messages: Vec::new(),
             parameters: None,

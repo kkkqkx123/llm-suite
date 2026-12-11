@@ -45,7 +45,7 @@
 | `llm-token` | Token 估算：纯文本估算 + 按厂商请求形态计数（消息、工具声明、图片），用于预算控制与上下文窗口校验。 |
 | `llm-codec` | 线上协议层：`LlmCodec` trait、内置编解码器（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 原生）、生成参数映射与运行时 codec 注册表。接入新厂商协议只需实现一个 trait 并注册。 |
 | `llm-tool-call` | 工具调用协议解析，按 feature flag 门控，调用方只为用到的协议付出编译成本。内含流式部分 JSON 解析器，支持增量拼装工具调用参数。 |
-| `llm-client` | 传输层：异步 client trait + 基于 reqwest 的 HTTP 实现（支持 SSE 流式）、流累积、针对异常流的死循环守卫、通用用量收集器，以及 feature 门控的脚本化/TCP mock 用于测试。 |
+| `llm-client` | 传输层：异步 client trait + 基于 reqwest 的 HTTP 实现（支持 SSE 流式）、流累积、针对异常流的死循环守卫、通用用量收集器、feature 门控的脚本化/TCP mock 用于测试，以及可选开启的 WebSocket 传输（`ws` feature）：连接池、按 lane 的 in-flight 守卫与终端快照对账。 |
 | `llm-images` | 图像生成能力：provider trait + OpenAI 兼容 HTTP 实现，与其他能力 crate 共用同一套 profile/端点装配。 |
 | `llm-speech` | 语音合成（TTS）能力：`SpeechProvider` trait、OpenAI 兼容与 ElevenLabs 两套实现，流式音频分片（裸字节或 SSE），并按协议校验请求（文本长度、音色、输出格式）。 |
 | `llm-transcription` | 语音转写（ASR）能力：`TranscriptionProvider` trait、OpenAI 兼容 / Deepgram / ElevenLabs 三套实现，段落与词级时间戳、说话人分离，以及流式转写事件。 |
@@ -56,7 +56,7 @@
 | `llm-discovery` | 网络模型发现：查询端点实际提供的模型列表，用于刷新模型目录。 |
 | `llm-proxy` | HTTP client 共用的代理构造：环境代理与按 profile 的覆盖。 |
 | `llm-config` | 配置层：厂商定义注册表、命名 profile、模型目录（从 JSON 加载），以及将 profile/厂商/模型默认值合并到外发请求的请求合并逻辑。 |
-| `llm-gateway` | 编排入口（`LlmGateway`）：强制 profile 解析、请求合并、客户端缓存、面向测试的 mock 路由、指标钩子。宿主代码只与本 crate 交互。 |
+| `llm-gateway` | 编排入口（`LlmGateway`）：强制 profile 解析、请求合并、客户端缓存、面向测试的 mock 路由、指标钩子，以及服务于 `profile.ws` 的 WebSocket 连接池。宿主代码只与本 crate 交互。 |
 
 ## 工作原理
 
@@ -84,7 +84,8 @@
   传输与厂商；只有网关将所有部件装配在一起。
 - **核心与厂商无关**：厂商差异全部封装在 codec 与 provider trait 实现中，
   不污染业务逻辑。
-- **按需编译**：工具调用协议解析器与测试 mock 均置于 cargo feature 之后，
+- **按需编译**：工具调用协议解析器、测试 mock 与 WebSocket 传输（`ws`，
+  两个 crate 默认都不开启）均置于 cargo feature 之后，
   生产构建保持精简。
 - **不依赖宿主**：任何 crate 都不依赖宿主应用，可完全脱离 `wf-agent` 复用。
 

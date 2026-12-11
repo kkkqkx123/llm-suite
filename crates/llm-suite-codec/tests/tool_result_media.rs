@@ -26,6 +26,7 @@ const WITHHELD: &str = "was not delivered";
 
 fn profile(format: LlmFormat, model: &str) -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: "p1".to_string(),
         name: "test".to_string(),
         format,
@@ -126,6 +127,7 @@ fn request(blocks: Vec<MessageContent>, content: &str) -> LlmRequest {
 
 fn base_request() -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages: Vec::new(),
         parameters: None,

@@ -46,7 +46,7 @@ The crates form a strict DAG from protocol leaves up to the gateway:
 | `llm-suite-token` | Token sizing: pure text estimation plus provider-shaped request counting (messages, tool declarations, images) for budgeting and context-window checks. |
 | `llm-suite-codec` | Wire protocol layer: the `LlmCodec` trait, built-in codecs (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini native), generation-parameter mapping and a runtime codec registry. Adding a new provider protocol means implementing one trait and registering it. |
 | `llm-suite-tool-call` | Tool-call protocol parsing, gated behind feature flags so callers only compile what they use. Includes a streaming partial-JSON parser for incremental tool-call argument assembly. |
-| `llm-suite-client` | Transport layer: an async client trait plus a reqwest-backed HTTP implementation (SSE streaming supported), stream accumulation, a dead-loop guard for pathological streams, a generic usage sink, and feature-gated scripted/TCP mocks for testing. |
+| `llm-suite-client` | Transport layer: an async client trait plus a reqwest-backed HTTP implementation (SSE streaming supported), stream accumulation, a dead-loop guard for pathological streams, a generic usage sink, feature-gated scripted/TCP mocks for testing, and an opt-in WebSocket transport (`ws` feature) with connection pooling, per-lane in-flight guards and terminal-snapshot reconciliation. |
 | `llm-suite-embedding` | Embedding capability: a provider trait plus an OpenAI-compatible HTTP implementation covering OpenAI, Gemini, Azure and Ollama endpoints, with a text preprocessing pipeline. |
 | `llm-suite-images` | Image-generation capability: a provider trait plus an OpenAI-compatible HTTP implementation, sharing the same profile/endpoint plumbing as the other capability crates. |
 | `llm-suite-speech` | Text-to-speech capability: a `SpeechProvider` trait with OpenAI-compatible and ElevenLabs implementations, streaming audio chunks (raw bytes or SSE) and per-protocol request validation. |
@@ -57,7 +57,7 @@ The crates form a strict DAG from protocol leaves up to the gateway:
 | `llm-suite-discovery` | Network model discovery: lists the models an endpoint actually serves, for catalog refresh. |
 | `llm-suite-proxy` | Shared proxy construction for the HTTP clients: environment proxies and per-profile overrides. |
 | `llm-suite-config` | Configuration layer: provider definition registry, named profiles, model catalog (loaded from JSON) and request merging that applies profile/provider/model defaults onto outgoing requests. |
-| `llm-suite-gateway` | The orchestration entry point (`LlmGateway`): mandatory profile resolution, request merging, client caching, mock routing for tests, and metrics hooks. Host code talks only to this crate. |
+| `llm-suite-gateway` | The orchestration entry point (`LlmGateway`): mandatory profile resolution, request merging, client caching, mock routing for tests, metrics hooks, and the WebSocket connection pool that serves `profile.ws`-enabled profiles. Host code talks only to this crate. |
 
 ## How it works
 
@@ -90,7 +90,8 @@ Design principles:
   wires everything together.
 - **Provider-agnostic core**: provider differences live in codecs and
   provider trait implementations, not in business logic.
-- **Feature-gated extras**: tool-call protocol parsers and test mocks are
+- **Feature-gated extras**: tool-call protocol parsers, test mocks and the
+  WebSocket transport (`ws`, on by default in neither crate) are
   behind cargo features so production builds stay lean.
 - **Host-independent**: no crate depends on the host application; everything
   is reusable outside `wf-agent`.

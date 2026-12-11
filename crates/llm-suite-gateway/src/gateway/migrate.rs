@@ -70,6 +70,7 @@ mod tests {
 
     fn profile(id: &str, model: &str) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: id.to_string(),
             name: id.to_string(),
             format: LlmFormat::OpenaiChat,

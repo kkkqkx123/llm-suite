@@ -27,6 +27,8 @@ pub(crate) mod registry;
 pub(crate) mod resilience;
 pub(crate) mod speech;
 pub(crate) mod transcription;
+#[cfg(feature = "ws")]
+pub(crate) mod ws;
 
 /// Single facade for all LLM calls.
 ///
@@ -71,6 +73,10 @@ pub struct LlmGateway {
     /// send (Phase 4). A plain function pointer wired into every transport
     /// client the gateway builds; `None` keeps the direct send path.
     fetch_hook: Option<llm_suite_client::client::FetchHook>,
+    /// Pooled WebSocket connections, keyed by the same fingerprint as the
+    /// transport client cache so a credential rotation evicts both.
+    #[cfg(feature = "ws")]
+    ws_pool: Arc<llm_suite_client::ws::WsPool>,
 }
 
 impl LlmGateway {
@@ -96,6 +102,8 @@ impl LlmGateway {
             auth: None,
             probe: probe::RequestProbe::default(),
             fetch_hook: None,
+            #[cfg(feature = "ws")]
+            ws_pool: Arc::new(llm_suite_client::ws::WsPool::new()),
         }
     }
 
@@ -193,6 +201,7 @@ mod tests {
 
     fn profile(id: &str, format: LlmFormat) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: id.to_string(),
             name: id.to_string(),
             format,
@@ -231,6 +240,7 @@ mod tests {
 
     fn request(profile_id: &str) -> LlmRequest {
         LlmRequest {
+            conversation: None,
             profile_id: profile_id.to_string(),
             messages: Vec::new(),
             parameters: None,
@@ -362,6 +372,7 @@ mod tests {
 
     fn provider_definition() -> llm_suite_types::llm::LlmProviderDefinition {
         llm_suite_types::llm::LlmProviderDefinition {
+            ws: None,
             id: "acme".to_string(),
             name: None,
             description: None,

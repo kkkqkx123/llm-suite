@@ -13,6 +13,7 @@ pub(crate) mod response;
 pub(crate) mod stream;
 pub(crate) mod tools;
 pub(crate) mod usage;
+pub mod ws;
 
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -103,5 +104,53 @@ impl LlmCodec for OpenaiResponseCodec {
         result: &LlmResponseType,
     ) -> Vec<llm_suite_types::message::LlmToolCall> {
         result.tool_calls.clone().unwrap_or_default()
+    }
+
+    fn build_ws_body(
+        &self,
+        request: &LlmRequest,
+        profile: &LlmProfile,
+    ) -> LlmResult<serde_json::Value> {
+        ws::build_ws_body(request, profile)
+    }
+
+    fn ws_endpoint(&self, profile: &LlmProfile) -> LlmResult<String> {
+        ws::ws_endpoint(profile.base_url.as_deref().unwrap_or(&self.base_url))
+    }
+
+    fn parse_ws_frame(&self, data: &str) -> LlmResult<Option<super::WsFrame>> {
+        ws::parse_ws_frame(data).map(Some)
+    }
+
+    fn build_compact_request(
+        &self,
+        request: &LlmRequest,
+        profile: &LlmProfile,
+    ) -> LlmResult<Option<reqwest::Request>> {
+        let url = super::shared::endpoint_url(
+            profile.base_url.as_deref().unwrap_or(&self.base_url),
+            "responses/compact",
+        );
+        super::shared::build_post_json_request(
+            &self.client,
+            &url,
+            &request::build_count_tokens_body(request, profile)?,
+            profile,
+            "bearer",
+            &[],
+        )
+        .map(Some)
+    }
+
+    fn parse_terminal_snapshot(
+        &self,
+        snapshot: &serde_json::Value,
+        request: &LlmRequest,
+    ) -> LlmResult<Option<LlmResponseType>> {
+        // `parse_response` reads the whole response object; re-serializing the
+        // terminal `response` field keeps one parsing path instead of a second
+        // value-based copy that could drift.
+        let body = serde_json::to_string(snapshot)?;
+        response::parse_response(&body, request).map(Some)
     }
 }

@@ -410,6 +410,7 @@ mod tests {
 
     fn profile(base_url: Option<&str>, model: &str) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "p1".to_string(),
             format: LlmFormat::OpenaiChat,

@@ -20,6 +20,7 @@ const SYSTEM: &str = "You are a helper";
 
 fn profile(format: LlmFormat, model: &str) -> LlmProfile {
     LlmProfile {
+        ws: None,
         id: "p1".to_string(),
         name: "test".to_string(),
         format,
@@ -89,6 +90,7 @@ fn conversation() -> LlmRequest {
     result.tool_call_id = Some("call_1".to_string());
 
     LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages: vec![
             msg(MessageRole::System, SYSTEM),
@@ -358,6 +360,7 @@ fn a_tool_without_parameters_declares_an_object_schema() {
 /// response side.
 fn empty_request() -> LlmRequest {
     LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages: Vec::new(),
         parameters: None,
@@ -700,6 +703,7 @@ fn the_untyped_options_reach_the_request_body() {
 #[test]
 fn the_response_envelope_reports_the_reasoning_the_same_way() {
     let request = LlmRequest {
+        conversation: None,
         profile_id: "p1".to_string(),
         messages: Vec::new(),
         parameters: None,

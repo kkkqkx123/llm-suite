@@ -401,6 +401,7 @@ mod tests {
 
     fn profile_with_params(params: Option<serde_json::Value>) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: "p1".to_string(),
             name: "test".to_string(),
             format: LlmFormat::OpenaiChat,

@@ -555,6 +555,7 @@ mod tests {
         let catalog = ModelCatalog::new();
         let empty_creds = std::collections::HashMap::new();
         let plain = LlmProviderDefinition {
+            ws: None,
             id: "plain".to_string(),
             name: None,
             description: None,
@@ -579,6 +580,7 @@ mod tests {
             "definitions without an explicit proxy reuse the shared client"
         );
         let proxied = LlmProviderDefinition {
+            ws: None,
             proxy: Some("http://127.0.0.1:8080".to_string()),
             ..plain
         };
@@ -593,6 +595,7 @@ mod tests {
         use llm_suite_types::llm::{LlmFormat, LlmProviderDefinition};
         let catalog = ModelCatalog::new();
         let definition = LlmProviderDefinition {
+            ws: None,
             id: "proxied".to_string(),
             name: None,
             description: None,
@@ -631,6 +634,7 @@ mod tests {
         use llm_suite_types::llm::{LlmFormat, LlmProviderDefinition, ModelDiscovery};
         let catalog = ModelCatalog::new();
         let definition = LlmProviderDefinition {
+            ws: None,
             id: "bad-proxy".to_string(),
             name: None,
             description: None,
@@ -672,6 +676,7 @@ mod tests {
         use llm_suite_types::llm::{LlmFormat, LlmProviderDefinition, ModelDiscovery};
         let catalog = ModelCatalog::new();
         let definitions = vec![LlmProviderDefinition {
+            ws: None,
             id: "static".to_string(),
             name: None,
             description: None,

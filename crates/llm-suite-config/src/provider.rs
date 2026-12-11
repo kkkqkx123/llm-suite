@@ -177,6 +177,15 @@ pub fn apply_provider_defaults(
         merged.merge_over(profile_transport);
         *profile_transport = merged;
     }
+    if profile.ws.is_none() {
+        profile.ws = definition.ws.clone();
+    } else if let (Some(profile_ws), Some(definition_ws)) =
+        (profile.ws.as_mut(), definition.ws.as_ref())
+    {
+        let mut merged = definition_ws.clone();
+        merged.merge_over(profile_ws);
+        *profile_ws = merged;
+    }
     if let Some(definition_env) = definition.env.clone() {
         let env = profile.env.get_or_insert_with(Default::default);
         for (key, value) in definition_env {
@@ -221,6 +230,7 @@ mod tests {
 
     fn profile(id: &str) -> LlmProfile {
         LlmProfile {
+            ws: None,
             id: id.to_string(),
             name: id.to_string(),
             format: LlmFormat::OpenaiChat,
@@ -259,6 +269,7 @@ mod tests {
 
     fn definition() -> LlmProviderDefinition {
         LlmProviderDefinition {
+            ws: None,
             id: "acme".to_string(),
             name: None,
             description: None,
