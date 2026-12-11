@@ -92,6 +92,8 @@ pub fn stream_usage(usage: &serde_json::Value) -> Option<MessageStreamUsage> {
             completion_tokens_cost: None,
             total_cost: None,
             provider_total: crate::codecs::helpers::parse_provider_total(usage),
+            audio_input_seconds: None,
+            audio_output_characters: None,
         },
     })
 }

@@ -22,6 +22,8 @@ llm-suite-discovery.workspace = true
 llm-suite-images.workspace = true
 llm-suite-message.workspace = true
 llm-suite-proxy.workspace = true
+llm-suite-speech.workspace = true
+llm-suite-transcription.workspace = true
 llm-token.workspace = true
 llm-suite-types.workspace = true
 dashmap = { workspace = true }

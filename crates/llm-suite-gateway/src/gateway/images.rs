@@ -9,11 +9,15 @@
 //! chat does (provider defaults merged at registration, auth applied per
 //! call), so a rotated credential reaches the next images call without an
 //! explicit eviction.
+//!
+//! The profile-to-endpoint translation itself lives in `media.rs`, shared with
+//! the speech and transcription entries.
 
 use llm_suite_codec::error::{LlmError, LlmResult};
 use llm_suite_images::ImageGenerationProvider;
 use llm_suite_types::llm::LlmProfile;
 
+use super::media::{join_media_url, media_endpoint_from_profile, MediaKind};
 use super::LlmGateway;
 
 impl LlmGateway {
@@ -35,175 +39,40 @@ impl LlmGateway {
                 "image prompt must not be empty".to_string(),
             ));
         }
-        let stored = self.resolve_profile(profile_id)?;
-        // Mirror `prepare`: a per-profile env overlay shadows the registry
-        // context for this resolution only.
-        let (profile, _) = match self.auth.as_ref() {
-            Some(registry) => {
-                let overlay: Option<std::sync::Arc<dyn llm_suite_auth::AuthContext>> = stored
-                    .env
-                    .as_ref()
-                    .filter(|map| !map.is_empty())
-                    .map(|map| {
-                        std::sync::Arc::new(llm_suite_auth::OverlayAuthContext::new(
-                            registry.context().clone(),
-                            map.clone(),
-                        ))
-                            as std::sync::Arc<dyn llm_suite_auth::AuthContext>
-                    });
-                let resolved = match overlay.as_ref() {
-                    Some(context) => registry
-                        .apply_with_context(&stored, context)
-                        .await
-                        .map_err(|e| LlmError::ConfigError(e.to_string()))?,
-                    None => registry
-                        .apply(&stored)
-                        .await
-                        .map_err(|e| LlmError::ConfigError(e.to_string()))?,
-                };
-                match resolved {
-                    Some(resolved) => (resolved.profile, resolved.is_subscription),
-                    None => (stored, false),
-                }
-            }
-            None => (stored, false),
-        };
-        let mut profile = profile;
-        profile.proxy =
-            super::proxy_auth::effective_proxy_url(self.auth.as_deref(), &profile).await?;
-        let context = images_context_for_profile(&profile)?;
+        let endpoint = self
+            .resolve_media_endpoint(profile_id, MediaKind::Images)
+            .await?;
         tracing::debug!(
-            profile_id = profile.id.as_str(),
-            model = profile.model.as_str(),
-            endpoint = context.base_url.as_str(),
+            profile_id = profile_id,
+            model = endpoint.model.as_str(),
+            endpoint = endpoint.base_url.as_str(),
             "llm images request dispatched"
         );
         let provider =
-            llm_suite_images::OpenAiCompatibleImagesProvider::new(context).map_err(images_error)?;
+            llm_suite_images::OpenAiCompatibleImagesProvider::new(endpoint.into_images_context())
+                .map_err(super::media::provider_error_to_llm)?;
         provider
             .generate_images(prompt, options)
             .await
-            .map_err(images_error)
+            .map_err(super::media::provider_error_to_llm)
     }
 }
 
 /// Build the images endpoint context from an effective (auth-resolved) profile.
 ///
-/// The profile `base_url` names the API root (e.g. `https://api.openai.com/v1`);
-/// the images path is appended unless the URL already carries it. Timeout,
-/// proxy, bypass list, extra headers, query params, client identity and
-/// connection-level transport knobs travel verbatim so an images call
-/// observes the same transport policy as chat. Explicit `custom_headers` win
-/// over identity defaults per header name.
+/// Kept as the pure, single-profile entry point: `generate_images` goes
+/// through the shared `media` resolver instead, so the three media
+/// capabilities share one profile translation.
 pub fn images_context_for_profile(
     profile: &LlmProfile,
 ) -> LlmResult<llm_suite_images::ImagesContext> {
-    let base_url = profile.base_url.clone().ok_or_else(|| {
-        LlmError::ConfigError(format!(
-            "profile '{}' has no base_url for image generation",
-            profile.id
-        ))
-    })?;
-    let mut context =
-        llm_suite_images::ImagesContext::new(join_images_url(&base_url), profile.model.clone());
-    if let Some(api_key) = profile.api_key.clone() {
-        context = context.with_api_key(api_key);
-    }
-    context.timeout_secs = profile.timeout.unwrap_or(60);
-    if let Some(proxy) = profile.proxy.clone() {
-        context = context.with_proxy(proxy);
-    }
-    if let Some(no_proxy) = profile.no_proxy.clone() {
-        context.no_proxy = no_proxy;
-    }
-    if let Some(transport) = profile.transport.as_ref() {
-        context.connect_timeout_secs = transport.connect_timeout_secs;
-        context.danger_accept_invalid_certs = transport.danger_accept_invalid_certs;
-    }
-    // Identity defaults first so explicit headers win per name below.
-    if let Some(identity) = profile.identity.as_ref() {
-        if let Some(user_agent) = identity.user_agent.as_deref() {
-            context
-                .headers
-                .entry("User-Agent".to_string())
-                .or_insert_with(|| user_agent.to_string());
-        }
-        if let Some(app_url) = identity.app_url.as_deref() {
-            context
-                .headers
-                .entry("HTTP-Referer".to_string())
-                .or_insert_with(|| app_url.to_string());
-        }
-        if let Some(app_name) = identity.app_name.as_deref() {
-            context
-                .headers
-                .entry("X-Title".to_string())
-                .or_insert_with(|| app_name.to_string());
-        }
-    }
-    for (name, value) in metadata_headers(profile.headers.as_ref()) {
-        context.headers.insert(name, value);
-    }
-    for (name, value) in metadata_headers(profile.custom_headers.as_ref()) {
-        context.headers.insert(name, value);
-    }
-    for (name, value) in metadata_headers(profile.query_params.as_ref()) {
-        context.query_params.insert(name, value);
-    }
-    context.validate().map_err(images_error)?;
-    Ok(context)
+    Ok(media_endpoint_from_profile(profile, MediaKind::Images)?.into_images_context())
 }
 
 /// Join `{base_url}/images/generations` unless the URL already carries the
 /// images path. Trailing slashes are tolerated.
 pub fn join_images_url(base_url: &str) -> String {
-    const SUFFIX: &str = "images/generations";
-    let trimmed = base_url.trim_end_matches('/');
-    if trimmed.ends_with(SUFFIX) {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}/{SUFFIX}")
-    }
-}
-
-fn metadata_headers(
-    metadata: Option<&std::collections::HashMap<String, serde_json::Value>>,
-) -> Vec<(String, String)> {
-    let Some(metadata) = metadata else {
-        return Vec::new();
-    };
-    metadata
-        .iter()
-        .map(|(name, value)| {
-            let rendered = match value {
-                serde_json::Value::String(text) => text.clone(),
-                _ => value.to_string(),
-            };
-            (name.clone(), rendered)
-        })
-        .collect()
-}
-
-fn images_error(error: llm_suite_common::ProviderError) -> LlmError {
-    match error {
-        llm_suite_common::ProviderError::Config(message)
-        | llm_suite_common::ProviderError::InvalidRequest(message) => {
-            LlmError::ConfigError(message)
-        }
-        llm_suite_common::ProviderError::Provider {
-            status,
-            message,
-            retry_after_ms,
-        } => LlmError::ProviderError {
-            status: Some(status),
-            message,
-            retry_after_ms,
-        },
-        llm_suite_common::ProviderError::Decode(message) => LlmError::InvalidResponse(message),
-        llm_suite_common::ProviderError::Transport(message) => LlmError::StreamError(message),
-        llm_suite_common::ProviderError::Timeout => LlmError::Timeout(0),
-        llm_suite_common::ProviderError::CircuitOpen => LlmError::CircuitOpen,
-    }
+    join_media_url(base_url, MediaKind::Images)
 }
 
 #[cfg(test)]

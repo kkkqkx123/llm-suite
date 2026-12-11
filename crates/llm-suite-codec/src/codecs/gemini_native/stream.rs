@@ -64,7 +64,32 @@ impl GeminiNativeCodec {
                                 data,
                                 uri,
                             } => {
-                                // Generated media arrives as a complete
+                                // Generated speech arrives as a complete
+                                // `inlineData` part. The stream event set has
+                                // no audio variant, so the part travels in the
+                                // provider's own shape under the
+                                // `output_audio` kind: the accumulator keeps
+                                // it on the final message and the next turn
+                                // replays it unchanged, instead of the
+                                // transcript carrying a base64 data URI.
+                                if media_type.starts_with("audio/") {
+                                    if let Some(data) = data {
+                                        events.push(MessageStreamEvent::NativeBlock(
+                                            llm_suite_types::llm::MessageStreamNativeBlock {
+                                                provider: "gemini".to_string(),
+                                                kind: super::part::OUTPUT_AUDIO_KIND.to_string(),
+                                                payload: serde_json::json!({
+                                                    "inlineData": {
+                                                        "mimeType": media_type,
+                                                        "data": data,
+                                                    }
+                                                }),
+                                            },
+                                        ));
+                                        continue;
+                                    }
+                                }
+                                // Other generated media arrives as a complete
                                 // part; emit it as a text snapshot so the
                                 // accumulator keeps it in the answer.
                                 let reference = match (data, uri) {

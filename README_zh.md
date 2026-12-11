@@ -4,7 +4,7 @@
 与具体厂商无关的协议栈：协议类型、线上编解码器（codec）、传输层、能力客户端、
 配置层，以及统一的编排网关。
 
-以 workspace 形式开发，`crates/` 下共 12 个小 crate，宿主项目（如 `wf-agent`）
+以 workspace 形式开发，`crates/` 下共 18 个小 crate，宿主项目（如 `wf-agent`）
 通过 git submodule 引入使用。
 
 ## 架构
@@ -17,8 +17,8 @@
                 └──────┬───────┘
         ┌──────────────┼────────────────┬───────────────┐
 ┌───────┴──────┐ ┌─────┴───────┐ ┌──────┴──────┐ ┌──────┴───────┐
-│llm-chat-basic│ │llm-embedding│ │ llm-rerank  │ │  llm-client  │
-│ (基础对话客户端)│ │  (向量嵌入)  │ │  (重排序)    │ │  (传输层)     │
+│llm-images   │ │llm-embedding│ │ llm-rerank  │ │  llm-client  │
+│ (图像生成)    │ │  (向量嵌入)  │ │  (重排序)    │ │  (传输层)     │
 └───────┬──────┘ └─────────────┘ └─────────────┘ └──────┬───────┘
         │                       ┌────────────────────────┤
 ┌───────┴──────┐        ┌───────┴──────┐          ┌──────┴──────┐
@@ -46,9 +46,15 @@
 | `llm-codec` | 线上协议层：`LlmCodec` trait、内置编解码器（OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 原生）、生成参数映射与运行时 codec 注册表。接入新厂商协议只需实现一个 trait 并注册。 |
 | `llm-tool-call` | 工具调用协议解析，按 feature flag 门控，调用方只为用到的协议付出编译成本。内含流式部分 JSON 解析器，支持增量拼装工具调用参数。 |
 | `llm-client` | 传输层：异步 client trait + 基于 reqwest 的 HTTP 实现（支持 SSE 流式）、流累积、针对异常流的死循环守卫、通用用量收集器，以及 feature 门控的脚本化/TCP mock 用于测试。 |
-| `llm-chat-basic` | 最小化的 OpenAI 兼容 `/chat/completions` 客户端：请求构建、指数退避重试、客户端限流，支持阻塞与流式调用。刻意不依赖 codec，面向简单场景。 |
+| `llm-images` | 图像生成能力：provider trait + OpenAI 兼容 HTTP 实现，与其他能力 crate 共用同一套 profile/端点装配。 |
+| `llm-speech` | 语音合成（TTS）能力：`SpeechProvider` trait、OpenAI 兼容与 ElevenLabs 两套实现，流式音频分片（裸字节或 SSE），并按协议校验请求（文本长度、音色、输出格式）。 |
+| `llm-transcription` | 语音转写（ASR）能力：`TranscriptionProvider` trait、OpenAI 兼容 / Deepgram / ElevenLabs 三套实现，段落与词级时间戳、说话人分离，以及流式转写事件。 |
 | `llm-embedding` | 向量嵌入能力：provider trait + OpenAI 兼容 HTTP 实现，覆盖 OpenAI、Gemini、Azure、Ollama 端点，并带文本预处理管线。 |
 | `llm-rerank` | 重排序能力：Cohere 兼容的专用 `/rerank` provider 与生成式（基于 LLM 的）重排序器，附结果融合策略。 |
+| `llm-decision` | 决策能力：OpenAI `/decisions` 与 Jev/TypeSafe `/v1/systemone` 客户端、共享问答类型、配置与 mock provider。 |
+| `llm-auth` | 凭据存储、OAuth 登录/刷新原语，以及厂商自有鉴权流程。 |
+| `llm-discovery` | 网络模型发现：查询端点实际提供的模型列表，用于刷新模型目录。 |
+| `llm-proxy` | HTTP client 共用的代理构造：环境代理与按 profile 的覆盖。 |
 | `llm-config` | 配置层：厂商定义注册表、命名 profile、模型目录（从 JSON 加载），以及将 profile/厂商/模型默认值合并到外发请求的请求合并逻辑。 |
 | `llm-gateway` | 编排入口（`LlmGateway`）：强制 profile 解析、请求合并、客户端缓存、面向测试的 mock 路由、指标钩子。宿主代码只与本 crate 交互。 |
 
@@ -67,6 +73,10 @@
 4. **后处理**：工具调用由 `llm-tool-call` 的部分 JSON 解析器增量重组；
    用量数据汇入 token 收集器（`llm-token`）；向量嵌入与重排序经由各自
    的能力 crate，复用同一套 profile/配置机制。
+   图像生成、语音合成与语音转写同样走各自的能力 crate，但**不经过 codec**：
+   它们的载荷是二进制或 multipart，`LlmCodec` 的
+   `build_request` + `parse_response(&str)` 契约承载不了，因此由网关解析
+   端点、能力 crate 直接说协议。
 
 设计原则：
 

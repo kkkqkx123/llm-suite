@@ -1,0 +1,35 @@
+[package]
+name = "llm-suite-transcription"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Speech-to-text client for LLM providers"
+
+[features]
+default = []
+# Feature-gated mock provider for tests.
+mock = []
+
+[dependencies]
+llm-suite-common.workspace = true
+llm-suite-proxy.workspace = true
+llm-suite-types.workspace = true
+async-trait = { workspace = true }
+bytes = { workspace = true }
+eventsource-stream = { workspace = true }
+futures = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+async-trait = { workspace = true }
+# Bare-TCP HTTP mock (feature `mock`) for the no-network integration tests.
+llm-suite-client = { workspace = true, features = ["mock"] }

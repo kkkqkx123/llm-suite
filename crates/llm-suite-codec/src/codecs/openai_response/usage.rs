@@ -42,5 +42,7 @@ pub fn parse_responses_usage(u: &serde_json::Value) -> TokenUsageStats {
         completion_tokens_cost: None,
         total_cost: None,
         provider_total: crate::codecs::helpers::parse_provider_total(u),
+        audio_input_seconds: None,
+        audio_output_characters: None,
     }
 }

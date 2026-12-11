@@ -329,6 +329,80 @@ pub struct LlmGenerationParams {
         alias = "presence_penalty"
     )]
     pub presence_penalty: Option<f64>,
+    /// Modalities the model should produce (Gemini `responseModalities`,
+    /// OpenAI audio-output models).
+    ///
+    /// `None` keeps the provider default (text). Asking for audio is what
+    /// turns a chat model into a speech model; the response then carries
+    /// [`crate::MessageContent::OutputAudio`] blocks.
+    #[serde(skip_serializing_if = "Option::is_none", alias = "responseModalities")]
+    pub response_modalities: Option<Vec<ResponseModality>>,
+    /// Speech settings for the generated audio (`speechConfig`).
+    #[serde(skip_serializing_if = "Option::is_none", alias = "speechConfig")]
+    pub speech_config: Option<SpeechGenerationConfig>,
+}
+
+/// A modality the model can produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseModality {
+    Text,
+    Audio,
+}
+
+impl ResponseModality {
+    /// The wire spelling (Gemini writes them uppercase).
+    pub const fn wire_name(self) -> &'static str {
+        match self {
+            ResponseModality::Text => "TEXT",
+            ResponseModality::Audio => "AUDIO",
+        }
+    }
+
+    /// The wire spelling for the OpenAI family, which uses lowercase.
+    pub const fn openai_name(self) -> &'static str {
+        match self {
+            ResponseModality::Text => "text",
+            ResponseModality::Audio => "audio",
+        }
+    }
+}
+
+/// Voice settings for generated speech.
+///
+/// Deliberately small: it carries only what the two chat-side contracts
+/// actually accept (`voiceConfig.prebuiltVoiceConfig.voiceName` plus
+/// `languageCode` on Gemini, `audio.voice` on OpenAI). Playback rate has no
+/// wire field on either, so it is not modelled here — a caller that needs it
+/// uses the `/audio/speech` capability, which has one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpeechGenerationConfig {
+    /// Voice name (`Kore`, `alloy`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    /// BCP-47 language code for the generated speech.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "languageCode"
+    )]
+    pub language: Option<String>,
+}
+
+impl SpeechGenerationConfig {
+    /// Voice-only configuration.
+    pub fn voice(voice: impl Into<String>) -> Self {
+        Self {
+            voice: Some(voice.into()),
+            language: None,
+        }
+    }
+
+    /// Attaches a language code.
+    pub fn with_language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
 }
 
 impl LlmGenerationParams {
@@ -350,6 +424,8 @@ impl LlmGenerationParams {
             && self.seed.is_none()
             && self.frequency_penalty.is_none()
             && self.presence_penalty.is_none()
+            && self.response_modalities.is_none()
+            && self.speech_config.is_none()
     }
 
     pub fn merge_over(&mut self, over: &LlmGenerationParams) {
@@ -404,6 +480,19 @@ impl LlmGenerationParams {
         if over.presence_penalty.is_some() {
             self.presence_penalty = over.presence_penalty;
         }
+        if over.response_modalities.is_some() {
+            self.response_modalities = over.response_modalities.clone();
+        }
+        if over.speech_config.is_some() {
+            self.speech_config = over.speech_config.clone();
+        }
+    }
+
+    /// Whether the request asks the model to produce audio.
+    pub fn wants_audio(&self) -> bool {
+        self.response_modalities
+            .as_ref()
+            .is_some_and(|modalities| modalities.contains(&ResponseModality::Audio))
     }
 
     pub fn thinking_level(&self) -> Option<ThinkingLevel> {

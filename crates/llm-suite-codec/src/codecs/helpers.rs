@@ -57,12 +57,49 @@ pub fn resolve_image_payload(url: &str) -> LlmResult<ResolvedImage> {
     }
 }
 
+/// Read a generated-audio payload into an [`OutputAudioContent`] block.
+///
+/// The container is resolved from the bytes first: a generated answer is
+/// media, not text, so what the header says about itself beats what the
+/// gateway claims in a sibling field. Only a payload sniffing cannot classify
+/// (headerless PCM) falls back to the provider's word, and then to `wav` —
+/// the container the OpenAI audio APIs synthesize when the request names none.
+///
+/// A payload that is not valid base64, or is empty, yields `None`: there is
+/// nothing to deliver, and an empty block would claim otherwise.
+pub fn output_audio_block(
+    data: &str,
+    declared_format: Option<&str>,
+    transcript: Option<String>,
+) -> Option<llm_suite_types::message::OutputAudioContent> {
+    if data.is_empty() {
+        return None;
+    }
+    let format = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()
+            .and_then(|bytes| llm_suite_types::AudioFormat::sniff(&bytes))
+    }
+    .or_else(|| {
+        let declared = declared_format?;
+        llm_suite_types::AudioFormat::from_name(declared)
+            .or_else(|| llm_suite_types::AudioFormat::from_media_type(declared))
+    })
+    .unwrap_or(llm_suite_types::AudioFormat::Wav);
+    let mut audio = llm_suite_types::message::OutputAudioContent::new(data, format.extension());
+    audio.transcript = transcript;
+    Some(audio)
+}
+
 /// The name of a content block, used in the error messages.
 pub fn block_name(block: &MessageContent) -> &'static str {
     match block {
         MessageContent::Text { .. } => "text",
         MessageContent::ImageUrl { .. } => "image_url",
         MessageContent::InputAudio { .. } => "input_audio",
+        MessageContent::OutputAudio { .. } => "output_audio",
         MessageContent::FileInput { .. } => "file_input",
         MessageContent::ToolUse { .. } => "tool_use",
         MessageContent::ToolResult { .. } => "tool_result",
@@ -157,6 +194,13 @@ pub fn is_gemini_file_uri(url: &str) -> bool {
 /// The inference covers the media the providers accept (images, documents,
 /// audio, video); an extension nobody knows falls back to the given
 /// default, which the caller picks per kind of content.
+///
+/// Audio extensions resolve through [`llm_suite_types::AudioFormat`], the one
+/// place that owns the audio container list, so a format added there is
+/// recognized here too. The entries listed inline are the ones where the
+/// extension alone does not decide the media type: `mp4` / `webm` / `ogg`
+/// files reach this function from image and document blocks far more often
+/// than from audio ones, so the video/container meaning wins.
 pub fn guess_media_type(url: &str, fallback: &str) -> String {
     if let Some(rest) = url.strip_prefix("data:") {
         if let Some(meta) = rest.split(',').next() {
@@ -179,17 +223,16 @@ pub fn guess_media_type(url: &str, fallback: &str) -> String {
         "csv" => "text/csv",
         "json" => "application/json",
         "html" | "htm" => "text/html",
-        "mp3" => "audio/mp3",
-        "wav" => "audio/wav",
-        "m4a" => "audio/mp4",
-        "aac" => "audio/aac",
-        "flac" => "audio/flac",
-        "ogg" => "audio/ogg",
         "mp4" => "video/mp4",
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         "mkv" => "video/x-matroska",
-        _ => fallback,
+        other => {
+            return match llm_suite_types::AudioFormat::from_extension(other) {
+                Some(format) => format.media_type().to_string(),
+                None => fallback.to_string(),
+            }
+        }
     }
     .to_string()
 }

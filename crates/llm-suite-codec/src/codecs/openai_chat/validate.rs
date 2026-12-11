@@ -76,6 +76,9 @@ fn validate_content_parts(request: &LlmRequest) -> LlmResult<()> {
                 MessageContent::ToolResult { .. } => {
                     matches!(msg.role, MessageRole::Assistant | MessageRole::Tool)
                 }
+                // Generated speech is a response shape: it belongs to the
+                // assistant turn, which the encoder replays as its transcript.
+                MessageContent::OutputAudio { .. } => msg.role == MessageRole::Assistant,
                 // A native block is a provider block of the assistant turn.
                 MessageContent::Native { .. } => msg.role == MessageRole::Assistant,
             };

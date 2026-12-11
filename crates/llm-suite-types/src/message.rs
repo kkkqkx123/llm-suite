@@ -226,6 +226,11 @@ fn withheld_media_note(block: &MessageContent) -> String {
              result. The audio was not delivered."
                 .to_string()
         }
+        MessageContent::OutputAudio { .. } => {
+            "This tool returned generated speech, but the current provider cannot carry audio \
+             inside a tool result. The audio was not delivered."
+                .to_string()
+        }
         _ => String::new(),
     }
 }
@@ -269,6 +274,48 @@ pub struct InputAudioContent {
     pub data: String,
     /// Container format: `wav` or `mp3`.
     pub format: String,
+}
+
+/// Audio produced by the model itself (OpenAI Chat `message.audio`, Gemini
+/// `inlineData` audio part).
+///
+/// This is output, not input: it appears in assistant messages, and a codec
+/// that receives one in a *request* has to say it cannot carry it rather than
+/// send silence. Kept apart from [`InputAudioContent`] because the transcript
+/// only exists for generated audio.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OutputAudioContent {
+    /// Base64-encoded audio payload.
+    pub data: String,
+    /// Container format (`wav`, `mp3`, `pcm`, …): the format name the provider
+    /// used, resolved through [`crate::AudioFormat::from_name`] when it is one
+    /// of the known containers.
+    pub format: String,
+    /// The text the model spoke, when the provider returns it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+}
+
+impl OutputAudioContent {
+    /// Audio block with the payload and its container.
+    pub fn new(data: impl Into<String>, format: impl Into<String>) -> Self {
+        Self {
+            data: data.into(),
+            format: format.into(),
+            transcript: None,
+        }
+    }
+
+    /// Attaches the spoken text.
+    pub fn with_transcript(mut self, transcript: impl Into<String>) -> Self {
+        self.transcript = Some(transcript.into());
+        self
+    }
+
+    /// The container as a typed format, when it names one this crate knows.
+    pub fn audio_format(&self) -> Option<crate::AudioFormat> {
+        crate::AudioFormat::from_name(&self.format)
+    }
 }
 
 /// How a file/document input references its bytes.
@@ -317,6 +364,11 @@ pub enum MessageContent {
     /// Inline audio input (OpenAI Chat `input_audio`).
     InputAudio {
         input_audio: InputAudioContent,
+    },
+    /// Audio produced by the model (OpenAI Chat `message.audio`, Gemini audio
+    /// parts). Output-only: a codec that cannot replay it says so.
+    OutputAudio {
+        audio: OutputAudioContent,
     },
     /// A document / file input block.
     FileInput {

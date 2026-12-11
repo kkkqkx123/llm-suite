@@ -43,7 +43,8 @@ pub fn resolve_generation(
 mod tests {
     use super::*;
     use llm_suite_types::llm::generation::{
-        LlmMaxTokenField, LlmThinkingConfig, ThinkingLevel, Verbosity,
+        LlmMaxTokenField, LlmThinkingConfig, ResponseModality, SpeechGenerationConfig,
+        ThinkingLevel, Verbosity,
     };
     use llm_suite_types::llm::LlmFormat;
 
@@ -553,5 +554,92 @@ mod tests {
         .unwrap();
         assert_eq!(body["top_p"], serde_json::json!(0.1));
         assert_eq!(body["provider_flag"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn asking_for_audio_keeps_text_in_the_openai_modalities() {
+        // The Chat API rejects `["audio"]` on its own: an audio answer always
+        // carries its transcript, so text is added rather than sent as asked.
+        let mut chat = serde_json::json!({"model": "gpt-4o-audio-preview"});
+        apply_openai_chat(
+            &mut chat,
+            &LlmGenerationParams {
+                response_modalities: Some(vec![ResponseModality::Audio]),
+                speech_config: Some(SpeechGenerationConfig::voice("alloy")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(chat["modalities"], serde_json::json!(["text", "audio"]));
+        assert_eq!(chat["audio"], serde_json::json!({"voice": "alloy"}));
+    }
+
+    #[test]
+    fn the_responses_api_takes_the_same_audio_parameters() {
+        let mut body = serde_json::json!({"model": "gpt-4o-audio-preview"});
+        apply_openai_responses(
+            &mut body,
+            &LlmGenerationParams {
+                response_modalities: Some(vec![ResponseModality::Text, ResponseModality::Audio]),
+                speech_config: Some(SpeechGenerationConfig::voice("verse")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(body["modalities"], serde_json::json!(["text", "audio"]));
+        assert_eq!(body["audio"], serde_json::json!({"voice": "verse"}));
+    }
+
+    #[test]
+    fn text_only_generation_sends_no_audio_object() {
+        let mut body = serde_json::json!({"model": "gpt-4o"});
+        apply_openai_chat(
+            &mut body,
+            &LlmGenerationParams {
+                response_modalities: Some(vec![ResponseModality::Text]),
+                // A voice without the audio modality would be a body the API
+                // reads as "audio on": it is dropped instead.
+                speech_config: Some(SpeechGenerationConfig::voice("alloy")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(body["modalities"], serde_json::json!(["text"]));
+        assert!(body.get("audio").is_none());
+    }
+
+    #[test]
+    fn gemini_audio_output_uses_the_uppercase_modalities_and_voice_config() {
+        let mut config = serde_json::json!({});
+        apply_gemini_generation_config(
+            &mut config,
+            &LlmGenerationParams {
+                response_modalities: Some(vec![ResponseModality::Audio]),
+                speech_config: Some(SpeechGenerationConfig::voice("Kore").with_language("de-DE")),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(config["responseModalities"], serde_json::json!(["AUDIO"]));
+        assert_eq!(
+            config["speechConfig"],
+            serde_json::json!({
+                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Kore"}},
+                "languageCode": "de-DE",
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_modality_list_is_rejected_instead_of_sent() {
+        let mut config = serde_json::json!({});
+        assert!(apply_gemini_generation_config(
+            &mut config,
+            &LlmGenerationParams {
+                response_modalities: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .is_err());
     }
 }

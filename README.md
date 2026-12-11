@@ -5,7 +5,7 @@ code into a layered, provider-agnostic stack: protocol types, wire codecs,
 transport, capability clients, configuration and a single orchestration
 gateway.
 
-It is developed as a workspace of 12 small crates under `crates/`, consumed
+It is developed as a workspace of 18 small crates under `crates/`, consumed
 by host projects (e.g. `wf-agent`) via a git submodule.
 
 ## Architecture
@@ -18,8 +18,8 @@ The crates form a strict DAG from protocol leaves up to the gateway:
                 └──────┬───────┘
         ┌──────────────┼────────────────┬───────────────┐
 ┌───────┴──────┐ ┌─────┴───────┐ ┌──────┴──────┐ ┌──────┴───────┐
-│ llm-suite-chat-basic│ │ llm-suite-embedding│ │ llm-suite-rerank  │ │  llm-suite-client  │
-│ (chat client) │ │ (embeddings) │ │  (rerank)   │ │  (transport) │
+│ llm-suite-images    │ │ llm-suite-embedding│ │ llm-suite-rerank  │ │  llm-suite-client  │
+│ (image gen)   │ │ (embeddings) │ │  (rerank)   │ │  (transport) │
 └───────┬──────┘ └─────────────┘ └─────────────┘ └──────┬───────┘
         │                       ┌────────────────────────┤
 ┌───────┴──────┐        ┌───────┴──────┐          ┌──────┴──────┐
@@ -47,9 +47,15 @@ The crates form a strict DAG from protocol leaves up to the gateway:
 | `llm-suite-codec` | Wire protocol layer: the `LlmCodec` trait, built-in codecs (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, Gemini native), generation-parameter mapping and a runtime codec registry. Adding a new provider protocol means implementing one trait and registering it. |
 | `llm-suite-tool-call` | Tool-call protocol parsing, gated behind feature flags so callers only compile what they use. Includes a streaming partial-JSON parser for incremental tool-call argument assembly. |
 | `llm-suite-client` | Transport layer: an async client trait plus a reqwest-backed HTTP implementation (SSE streaming supported), stream accumulation, a dead-loop guard for pathological streams, a generic usage sink, and feature-gated scripted/TCP mocks for testing. |
-| `llm-suite-chat-basic` | A minimal OpenAI-compatible `/chat/completions` client: request building, retry with backoff, client-side rate limiting, and both blocking and streaming calls. Intentionally codec-free for simple use cases. |
 | `llm-suite-embedding` | Embedding capability: a provider trait plus an OpenAI-compatible HTTP implementation covering OpenAI, Gemini, Azure and Ollama endpoints, with a text preprocessing pipeline. |
+| `llm-suite-images` | Image-generation capability: a provider trait plus an OpenAI-compatible HTTP implementation, sharing the same profile/endpoint plumbing as the other capability crates. |
+| `llm-suite-speech` | Text-to-speech capability: a `SpeechProvider` trait with OpenAI-compatible and ElevenLabs implementations, streaming audio chunks (raw bytes or SSE) and per-protocol request validation. |
+| `llm-suite-transcription` | Speech-to-text capability: a `TranscriptionProvider` trait with OpenAI-compatible, Deepgram and ElevenLabs implementations, segment/word timings, diarization and streaming transcript events. |
 | `llm-suite-decision` | Decision capability: OpenAI `/decisions` and Jev/TypeSafe `/v1/systemone` clients, shared question/answer types, config, mock provider. |
+| `llm-suite-rerank` | Rerank capability: a Cohere-compatible `/rerank` provider plus a generative (LLM-based) reranker with result fusion. |
+| `llm-suite-auth` | Credential storage, OAuth login/refresh primitives and provider-owned authentication flows. |
+| `llm-suite-discovery` | Network model discovery: lists the models an endpoint actually serves, for catalog refresh. |
+| `llm-suite-proxy` | Shared proxy construction for the HTTP clients: environment proxies and per-profile overrides. |
 | `llm-suite-config` | Configuration layer: provider definition registry, named profiles, model catalog (loaded from JSON) and request merging that applies profile/provider/model defaults onto outgoing requests. |
 | `llm-suite-gateway` | The orchestration entry point (`LlmGateway`): mandatory profile resolution, request merging, client caching, mock routing for tests, and metrics hooks. Host code talks only to this crate. |
 
@@ -71,7 +77,11 @@ A request flows through four stages:
 4. **Post-process** — tool calls are incrementally reassembled by
    `llm-suite-tool-call`'s partial-JSON parser; usage is fed into the token sink
    (`llm-suite-token`); embeddings and reranks go through their capability crates
-   with the same profile/config machinery.
+   with the same profile/config machinery. Image generation, speech synthesis and
+   transcription follow the same path but **bypass the codecs**: their payloads
+   are binary or multipart, which the `LlmCodec` contract
+   (`build_request` + `parse_response(&str)`) cannot carry, so the gateway resolves
+   the endpoint and the capability crate speaks the protocol directly.
 
 Design principles:
 

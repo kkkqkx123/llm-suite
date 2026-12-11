@@ -75,7 +75,30 @@ pub fn parse_gemini_response(body: &str) -> LlmResult<LlmResponseType> {
                             data,
                             uri,
                         } => {
-                            // Generated media (images, audio, …) comes back
+                            // Generated speech is a first-class answer: the
+                            // audio modality comes back as an `inlineData`
+                            // part whose media type says `audio/*`. It is
+                            // reported as an output-audio block instead of an
+                            // image reference, so the caller can save or play
+                            // it without parsing a data URI.
+                            if media_type.starts_with("audio/") {
+                                let audio = data.as_deref().and_then(|data| {
+                                    crate::codecs::helpers::output_audio_block(
+                                        data,
+                                        Some(&media_type),
+                                        None,
+                                    )
+                                });
+                                if let Some(audio) = audio {
+                                    rich_blocks.push(
+                                        llm_suite_types::message::MessageContent::OutputAudio {
+                                            audio,
+                                        },
+                                    );
+                                    continue;
+                                }
+                            }
+                            // Other generated media (images, video) comes back
                             // as ordinary parts; keep it on the message as
                             // rich content so it is not dropped.
                             let block = match (data, uri) {
@@ -465,5 +488,74 @@ mod tests {
             }
             other => panic!("expected ImageUrl, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn generated_speech_is_reported_as_output_audio() {
+        // The audio modality answers with an `inlineData` part whose media
+        // type is `audio/*`; it must not be reported as an image reference,
+        // or the caller has to parse a data URI to find the payload.
+        let body = r#"{"candidates":[{"content":{"parts":[
+            {"text":"Hallo"},
+            {"inlineData":{"mimeType":"audio/wav","data":"UklGRiQAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQAAAAA="}}
+        ]}}]}"#;
+        let result = parse_response(body, &request(vec![], None)).expect("must parse");
+        let blocks = match &result.message.content {
+            llm_suite_types::message::MessageContentValue::Rich(blocks) => blocks,
+            other => panic!("expected rich content, got {other:?}"),
+        };
+        match &blocks[1] {
+            llm_suite_types::message::MessageContent::OutputAudio { audio } => {
+                assert_eq!(
+                    audio.format, "wav",
+                    "the container is resolved from the bytes"
+                );
+                assert!(audio.data.starts_with("UklGRiQ"));
+            }
+            other => panic!("expected OutputAudio, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn streamed_speech_travels_as_a_native_part_and_replays() {
+        use llm_suite_types::llm::MessageStreamEvent;
+
+        // The stream has no audio event, so the part is forwarded in the
+        // provider's own shape; the next turn sends it back unchanged.
+        let chunk = r#"{"candidates":[{"content":{"parts":[
+            {"inlineData":{"mimeType":"audio/wav","data":"UklGRiQAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQAAAAA="}}
+        ]}}]}"#;
+        let events = crate::codecs::GeminiNativeCodec::new()
+            .parse_stream_events(chunk)
+            .expect("must parse");
+        let MessageStreamEvent::NativeBlock(native) = &events[0] else {
+            panic!("expected a native block, got {:?}", events[0]);
+        };
+        assert_eq!(native.kind, super::super::part::OUTPUT_AUDIO_KIND);
+        assert_eq!(native.payload["inlineData"]["mimeType"], "audio/wav");
+
+        let message = llm_suite_types::message::Message {
+            id: llm_suite_types::Id::new(),
+            role: MessageRole::Assistant,
+            content: llm_suite_types::message::MessageContentValue::Rich(vec![
+                llm_suite_types::message::MessageContent::Native {
+                    provider: native.provider.clone(),
+                    kind: native.kind.clone(),
+                    payload: native.payload.clone(),
+                },
+            ]),
+            timestamp: llm_suite_common::time::now(),
+            tool_call_id: None,
+            tool_name: None,
+            tool_calls: None,
+            thinking: None,
+            thinking_signature: None,
+            metadata: None,
+        };
+        let contents = convert_messages(std::slice::from_ref(&message)).expect("must convert");
+        assert_eq!(
+            contents[0]["parts"][0]["inlineData"]["data"],
+            serde_json::json!("UklGRiQAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQAAAAA=")
+        );
     }
 }

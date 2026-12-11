@@ -16,6 +16,7 @@ pub use probe::RequestProbe;
 pub(crate) mod client_cache;
 pub(crate) mod dispatch;
 pub(crate) mod images;
+pub(crate) mod media;
 pub(crate) mod metrics;
 pub(crate) mod migrate;
 pub(crate) mod mock;
@@ -24,6 +25,8 @@ pub(crate) mod probe;
 pub(crate) mod proxy_auth;
 pub(crate) mod registry;
 pub(crate) mod resilience;
+pub(crate) mod speech;
+pub(crate) mod transcription;
 
 /// Single facade for all LLM calls.
 ///

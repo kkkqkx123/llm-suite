@@ -68,7 +68,10 @@ pub fn token_accounting(format: &LlmFormat) -> TokenAccounting {
 }
 
 /// Token breakdown that means the same thing across providers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// The audio fields are carried through unchanged: they are billed in their
+/// own unit, so normalizing them into tokens would invent a number.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NormalizedUsage {
     /// Input tokens that were not served from the cache.
     pub input_tokens: u32,
@@ -84,6 +87,11 @@ pub struct NormalizedUsage {
     /// Every token the request consumed, independent of the provider
     /// accounting convention.
     pub total_tokens: u32,
+    /// Seconds of audio the provider billed, when the request was a
+    /// transcription or a duration-billed synthesis.
+    pub audio_input_seconds: Option<f32>,
+    /// Characters synthesized, when the provider bills TTS per character.
+    pub audio_output_characters: Option<u32>,
 }
 
 /// Normalize a provider usage report.
@@ -119,6 +127,8 @@ pub fn normalize_usage(usage: &TokenUsageStats, accounting: TokenAccounting) -> 
         cache_read_tokens: clamp_u32(cache_read),
         cache_write_tokens: clamp_u32(cache_write),
         total_tokens: clamp_u32(total),
+        audio_input_seconds: usage.audio_input_seconds,
+        audio_output_characters: usage.audio_output_characters,
     }
 }
 
@@ -233,6 +243,8 @@ mod tests {
             completion_tokens_cost: None,
             total_cost: None,
             provider_total: None,
+            audio_input_seconds: None,
+            audio_output_characters: None,
         }
     }
 
@@ -257,6 +269,20 @@ mod tests {
         assert_eq!(normalized.cache_read_tokens, 80);
         assert_eq!(normalized.cache_write_tokens, 15);
         assert_eq!(normalized.total_tokens, 125);
+    }
+
+    #[test]
+    fn audio_usage_passes_through_normalization() {
+        let mut reported = usage(0, 0, None, None, None);
+        reported.audio_input_seconds = Some(12.5);
+        reported.audio_output_characters = Some(300);
+        let normalized = normalize_usage(&reported, TokenAccounting::default());
+        assert_eq!(normalized.audio_input_seconds, Some(12.5));
+        assert_eq!(normalized.audio_output_characters, Some(300));
+        assert_eq!(
+            normalized.total_tokens, 0,
+            "audio is never converted into tokens"
+        );
     }
 
     #[test]

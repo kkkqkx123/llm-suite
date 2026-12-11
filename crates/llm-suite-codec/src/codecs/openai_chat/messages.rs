@@ -140,6 +140,28 @@ pub fn convert_openai_messages_with_system_role(
                                 }
                             }));
                         }
+                        // Chat Completions accepts no generated-audio part in
+                        // a request: `message.audio` is a response field. The
+                        // transcript is the only replayable part of it, so it
+                        // is sent as text and bare audio is rejected.
+                        MessageContent::OutputAudio { audio } => {
+                            match audio.transcript.as_deref() {
+                                Some(transcript) if !transcript.trim().is_empty() => {
+                                    has_content = true;
+                                    content.push(serde_json::json!({
+                                        "type": "text",
+                                        "text": transcript,
+                                    }));
+                                }
+                                _ => {
+                                    return Err(LlmError::ConfigError(
+                                        "OpenAI Chat cannot carry generated audio; send the \
+                                         transcript, or use a provider with audio output replay"
+                                            .to_string(),
+                                    ))
+                                }
+                            }
+                        }
                         MessageContent::FileInput { file } => {
                             // Chat `file` parts carry a file_id or base64
                             // file_data; a remote URL has no wire form here.

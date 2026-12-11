@@ -285,7 +285,54 @@ pub fn apply_openai_chat(body: &mut serde_json::Value, gen: &LlmGenerationParams
     if gen.top_k.is_some() {
         tracing::warn!("top_k is not supported by the OpenAI Chat API and was ignored");
     }
+    apply_openai_audio(body, gen, "the OpenAI Chat API");
     Ok(())
+}
+
+/// Emit the audio-output parameters the OpenAI contracts share.
+///
+/// `modalities` says what the answer should contain, `audio.voice` picks the
+/// voice. An audio answer always carries text too (the API rejects
+/// `["audio"]` on its own), so a request that names audio without text is
+/// widened here instead of being sent in a shape the provider refuses.
+fn apply_openai_audio(body: &mut serde_json::Value, gen: &LlmGenerationParams, contract: &str) {
+    if let Some(ref modalities) = gen.response_modalities {
+        let mut names: Vec<&'static str> = modalities
+            .iter()
+            .map(|modality| modality.openai_name())
+            .collect();
+        if gen.wants_audio() && !names.contains(&"text") {
+            tracing::warn!(
+                "{contract}: an audio answer always carries text; `text` was added to the modalities"
+            );
+            names.insert(0, "text");
+        }
+        body["modalities"] = serde_json::json!(names);
+    }
+    if !gen.wants_audio() {
+        if gen.speech_config.is_some() {
+            tracing::warn!(
+                "{contract}: speech settings are ignored unless the audio modality is requested"
+            );
+        }
+        return;
+    }
+    if let Some(ref speech) = gen.speech_config {
+        let mut audio = serde_json::Map::new();
+        if let Some(ref voice) = speech.voice {
+            audio.insert("voice".to_string(), serde_json::json!(voice));
+        }
+        if speech.language.is_some() {
+            // Only Gemini has a `languageCode` for generated speech; the
+            // OpenAI contracts infer it from the prompt.
+            tracing::warn!(
+                "{contract}: there is no language field for generated speech; it was ignored"
+            );
+        }
+        if !audio.is_empty() {
+            body["audio"] = serde_json::Value::Object(audio);
+        }
+    }
 }
 
 pub fn apply_openai_responses(
@@ -396,6 +443,7 @@ pub fn apply_openai_responses(
     if gen.frequency_penalty.is_some() || gen.presence_penalty.is_some() {
         tracing::warn!("frequency/presence penalties are not supported by the OpenAI Responses API mapping and were ignored");
     }
+    apply_openai_audio(body, gen, "the OpenAI Responses API");
     Ok(())
 }
 
@@ -497,6 +545,13 @@ pub fn apply_anthropic(body: &mut serde_json::Value, gen: &LlmGenerationParams) 
     }
     if gen.store.is_some() {
         tracing::warn!("store is not supported by Anthropic and was ignored");
+    }
+    if gen.wants_audio() || gen.speech_config.is_some() {
+        // Anthropic Messages produces text, thinking and tool calls only:
+        // there is no voice field anywhere in the request shape.
+        tracing::warn!(
+            "Anthropic cannot generate audio; the audio modality and speech settings were ignored"
+        );
     }
     Ok(())
 }
@@ -737,6 +792,36 @@ pub fn apply_gemini_generation_config(
         tracing::warn!(
             "user_id is not supported by Gemini native generationConfig and was ignored"
         );
+    }
+    // Audio output: `responseModalities: ["AUDIO"]` plus the voice config is
+    // how a Gemini chat model speaks. Both members live inside
+    // `generationConfig`.
+    if let Some(ref modalities) = gen.response_modalities {
+        if modalities.is_empty() {
+            return Err(LlmError::ConfigError(
+                "response_modalities must name at least one modality".to_string(),
+            ));
+        }
+        generation_config["responseModalities"] =
+            serde_json::json!(modalities.iter().map(|m| m.wire_name()).collect::<Vec<_>>());
+    }
+    if let Some(ref speech) = gen.speech_config {
+        let mut speech_config = serde_json::Map::new();
+        if let Some(ref voice) = speech.voice {
+            speech_config.insert(
+                "voiceConfig".to_string(),
+                serde_json::json!({"prebuiltVoiceConfig": {"voiceName": voice}}),
+            );
+        }
+        if let Some(ref language) = speech.language {
+            speech_config.insert("languageCode".to_string(), serde_json::json!(language));
+        }
+        if speech_config.is_empty() {
+            return Err(LlmError::ConfigError(
+                "speech_config needs a voice or a language to be sent".to_string(),
+            ));
+        }
+        generation_config["speechConfig"] = serde_json::Value::Object(speech_config);
     }
     Ok(())
 }

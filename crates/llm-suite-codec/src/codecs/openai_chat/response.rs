@@ -2,7 +2,7 @@
 
 use crate::error::LlmResult;
 use llm_suite_types::llm::LlmResult as LlmResponseType;
-use llm_suite_types::message::{MessageContentValue, MessageRole};
+use llm_suite_types::message::{MessageContent, MessageContentValue, MessageRole};
 
 use super::usage::parse_openai_usage;
 
@@ -100,10 +100,40 @@ pub fn parse_openai_chat_response(body: &str) -> LlmResult<LlmResponseType> {
 
     let reasoning_tokens = usage.as_ref().and_then(|u| u.reasoning_tokens);
 
+    // An audio-output model reports the spoken answer under `message.audio`:
+    // the base64 payload next to the transcript of what was said. The
+    // transcript is usually also the `content`, so both blocks travel and the
+    // caller decides which one to replay.
+    let output_audio = message.and_then(|m| m.get("audio")).and_then(|audio| {
+        let data = audio.get("data").and_then(|v| v.as_str())?;
+        let transcript = audio
+            .get("transcript")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        crate::codecs::helpers::output_audio_block(
+            data,
+            audio.get("format").and_then(|v| v.as_str()),
+            transcript,
+        )
+    });
+
+    let content_value = match output_audio {
+        Some(audio) => {
+            let mut blocks = Vec::new();
+            if let Some(text) = content.clone().filter(|text| !text.is_empty()) {
+                blocks.push(MessageContent::Text { text });
+            }
+            blocks.push(MessageContent::OutputAudio { audio });
+            MessageContentValue::Rich(blocks)
+        }
+        // No generated audio: the plain-text shorthand stays.
+        None => MessageContentValue::Text(content.clone().unwrap_or_default()),
+    };
+
     let msg = llm_suite_types::message::Message {
         id: llm_suite_types::Id::new(),
         role: MessageRole::Assistant,
-        content: MessageContentValue::Text(content.clone().unwrap_or_default()),
+        content: content_value,
         timestamp: llm_suite_common::time::now(),
         tool_call_id: None,
         tool_name: None,
@@ -204,5 +234,41 @@ mod tests {
         let result = parse_openai_chat_response(body).expect("must parse");
         let usage = result.usage.expect("usage present");
         assert_eq!(usage.provider_total, Some(0.5));
+    }
+
+    #[test]
+    fn generated_speech_becomes_an_output_audio_block() {
+        // The audio object carries the payload and the transcript of what was
+        // said; the transcript is also the `content`, so both blocks travel.
+        let body = r#"{"id":"1","model":"gpt-4o-audio-preview","choices":[{"message":{
+            "role":"assistant",
+            "content":"Hallo",
+            "audio":{"id":"audio_1","data":"UklGRiQAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQAAAAA=","transcript":"Hallo"}
+        },"finish_reason":"stop"}]}"#;
+        let result = parse_openai_chat_response(body).expect("must parse");
+        let MessageContentValue::Rich(blocks) = &result.message.content else {
+            panic!(
+                "audio must be kept as rich content, got {:?}",
+                result.message.content
+            );
+        };
+        assert_eq!(blocks.len(), 2);
+        let MessageContent::OutputAudio { audio } = &blocks[1] else {
+            panic!("expected OutputAudio, got {:?}", blocks[1]);
+        };
+        assert_eq!(audio.transcript.as_deref(), Some("Hallo"));
+        // The container is sniffed from the payload: the audio object has no
+        // format field and gateways do not agree on one.
+        assert_eq!(audio.format, "wav");
+    }
+
+    #[test]
+    fn text_only_answers_keep_the_plain_text_shorthand() {
+        let body = r#"{"id":"1","model":"gpt-4o","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
+        let result = parse_openai_chat_response(body).expect("must parse");
+        assert!(matches!(
+            result.message.content,
+            MessageContentValue::Text(ref text) if text == "hi"
+        ));
     }
 }

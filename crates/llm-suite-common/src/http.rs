@@ -30,6 +30,40 @@ pub fn parse_retry_after_ms(value: Option<&str>) -> Option<u64> {
     )
 }
 
+/// The bare media type of a `Content-Type` header value.
+///
+/// Parameters (`charset`, `codecs`, `boundary`) are dropped and the value is
+/// lowercased, so a header can be compared against an expected media type
+/// without each provider crate re-implementing the split.
+pub fn base_content_type(value: &str) -> String {
+    value
+        .split(';')
+        .next()
+        .unwrap_or(value)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Turns a non-success response into a [`ProviderError::Provider`].
+///
+/// Capability crates all need the same three things from a failed call (the
+/// status, the body the provider explained itself with, and the `Retry-After`
+/// window), so the reading happens once here instead of in every transport.
+pub async fn provider_error_from_response(response: reqwest::Response) -> crate::ProviderError {
+    let status = response.status();
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = response.text().await.unwrap_or_default();
+    crate::ProviderError::Provider {
+        status: status.as_u16(),
+        message: body,
+        retry_after_ms: parse_retry_after_ms(retry_after.as_deref()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,6 +74,20 @@ mod tests {
         assert_eq!(parse_retry_after_ms(Some("")), None);
         assert_eq!(parse_retry_after_ms(Some("2")), Some(2000));
         assert_eq!(parse_retry_after_ms(Some("not-a-date")), None);
+    }
+
+    #[test]
+    fn strips_content_type_parameters() {
+        assert_eq!(base_content_type("audio/mpeg"), "audio/mpeg");
+        assert_eq!(
+            base_content_type("Audio/MPEG; charset=binary"),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            base_content_type("multipart/form-data; boundary=abc"),
+            "multipart/form-data"
+        );
+        assert_eq!(base_content_type("  audio/wav  "), "audio/wav");
     }
 
     #[test]

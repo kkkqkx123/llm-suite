@@ -49,6 +49,25 @@ pub struct TokenUsageStats {
     /// explains the prompt/completion parts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_total: Option<f64>,
+    /// Seconds of audio the provider billed for this request.
+    ///
+    /// Audio is not a token count: transcription is priced per second of
+    /// audio (`whisper-1`) and TTS per synthesized character, so the audio
+    /// ledger travels next to the token one instead of being folded into
+    /// `prompt_tokens`, where it would corrupt both the price-tier selection
+    /// and the cache accounting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input_seconds: Option<f32>,
+    /// Characters synthesized, when the provider bills TTS per character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output_characters: Option<u32>,
+}
+
+impl TokenUsageStats {
+    /// Whether the request carried audio billing at all.
+    pub fn has_audio_usage(&self) -> bool {
+        self.audio_input_seconds.is_some() || self.audio_output_characters.is_some()
+    }
 }
 
 /// Cost-track record of a single LLM request (real provider usage only).
@@ -155,6 +174,8 @@ mod tests {
             completion_tokens_cost: None,
             total_cost: Some(0.42),
             provider_total: None,
+            audio_input_seconds: None,
+            audio_output_characters: None,
         };
         let history = TokenUsageHistory::from_usage(
             "req-1",
@@ -179,5 +200,35 @@ mod tests {
         assert_eq!(history.execution_id.as_deref(), Some("exec-1"));
         // Real entries never carry the estimation marker.
         assert_eq!(history.estimated, None);
+    }
+
+    #[test]
+    fn audio_fields_are_optional_on_the_wire() {
+        // An older payload has neither field.
+        let plain: TokenUsageStats = serde_json::from_value(serde_json::json!({
+            "prompt_tokens": 10,
+            "completion_tokens": 5,
+            "total_tokens": 15
+        }))
+        .expect("deserialize");
+        assert!(!plain.has_audio_usage());
+
+        let with_audio: TokenUsageStats = serde_json::from_value(serde_json::json!({
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "audio_input_seconds": 12.5,
+            "audio_output_characters": 300
+        }))
+        .expect("deserialize");
+        assert!(with_audio.has_audio_usage());
+        assert_eq!(with_audio.audio_input_seconds, Some(12.5));
+        assert_eq!(with_audio.audio_output_characters, Some(300));
+
+        // Absent fields stay out of the serialized form, so a chat-only
+        // ledger entry looks exactly as it did before audio existed.
+        let rendered = serde_json::to_value(&plain).expect("serialize");
+        assert!(rendered.get("audio_input_seconds").is_none());
+        assert!(rendered.get("audio_output_characters").is_none());
     }
 }

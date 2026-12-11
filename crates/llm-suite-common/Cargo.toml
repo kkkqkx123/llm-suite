@@ -11,7 +11,7 @@ description = "Shared utilities for the llm-suite crates"
 llm-suite-types.workspace = true
 chrono = { workspace = true }
 uuid = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["fs"] }
 tokio-util = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

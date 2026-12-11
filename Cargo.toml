@@ -7,6 +7,8 @@ members = [
     "crates/llm-suite-embedding",
     "crates/llm-suite-rerank",
     "crates/llm-suite-images",
+    "crates/llm-suite-speech",
+    "crates/llm-suite-transcription",
     "crates/llm-suite-tool-call",
     "crates/llm-suite-token",
     "crates/llm-suite-message",
@@ -40,6 +42,8 @@ llm-suite-codec = { version = "0.2.0", path = "crates/llm-suite-codec" }
 llm-suite-embedding = { version = "0.2.0", path = "crates/llm-suite-embedding" }
 llm-suite-rerank = { version = "0.2.0", path = "crates/llm-suite-rerank" }
 llm-suite-images = { version = "0.2.0", path = "crates/llm-suite-images" }
+llm-suite-speech = { version = "0.2.0", path = "crates/llm-suite-speech" }
+llm-suite-transcription = { version = "0.2.0", path = "crates/llm-suite-transcription" }
 llm-suite-client = { version = "0.2.0", path = "crates/llm-suite-client" }
 llm-suite-config = { version = "0.2.0", path = "crates/llm-suite-config" }
 llm-suite-discovery = { version = "0.2.0", path = "crates/llm-suite-discovery" }

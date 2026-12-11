@@ -224,6 +224,24 @@ pub fn convert_messages(messages: &[Message]) -> LlmResult<Vec<serde_json::Value
                                 input_audio.format
                             )));
                         }
+                        // The Responses API models generated audio on the
+                        // output side only; replaying it as input is not
+                        // part of the union, so the transcript goes back as
+                        // text and bare audio is refused.
+                        MessageContent::OutputAudio { audio } => {
+                            match audio.transcript.as_deref() {
+                                Some(transcript) if !transcript.trim().is_empty() => parts.push(
+                                    serde_json::json!({"type": "input_text", "text": transcript}),
+                                ),
+                                _ => {
+                                    return Err(crate::error::LlmError::ConfigError(
+                                        "openai responses input items cannot carry generated \
+                                         audio; replay its transcript instead"
+                                            .to_string(),
+                                    ))
+                                }
+                            }
+                        }
                         MessageContent::FileInput { .. } => parts.push(content_part(block)?),
                         // A tool call is a `function_call` item, never a
                         // content part: the call has to stay structured so

@@ -21,6 +21,9 @@ regex = { workspace = true }
 llm-suite-common.workspace = true
 reqwest = { workspace = true }
 tracing = { workspace = true }
+# Generated audio arrives base64-encoded; the container is sniffed from the
+# decoded bytes rather than taken from a gateway-supplied label.
+base64.workspace = true
 
 tokio = { workspace = true }
 

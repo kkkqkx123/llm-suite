@@ -406,6 +406,8 @@ mod tests {
                         completion_tokens_cost: None,
                         total_cost: None,
                         provider_total: None,
+                        audio_input_seconds: None,
+                        audio_output_characters: None,
                     },
                 }),
                 MessageStreamEvent::FinalMessage(llm_suite_types::llm::MessageStreamFinal {
@@ -509,6 +511,8 @@ mod tests {
                         completion_tokens_cost: None,
                         total_cost: None,
                         provider_total: None,
+                        audio_input_seconds: None,
+                        audio_output_characters: None,
                     },
                 }),
                 MessageStreamEvent::FinalMessage(llm_suite_types::llm::MessageStreamFinal {

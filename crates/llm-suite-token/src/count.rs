@@ -60,6 +60,12 @@ pub fn estimate_message_tokens_with(msg: &Message, estimator: &TokenEstimator) -
                     MessageContent::InputAudio { input_audio } => {
                         tokens(&input_audio.format) + estimator.attachment_overhead
                     }
+                    // Generated speech: the transcript is text the model
+                    // "wrote", so it counts; the audio itself is not tokens.
+                    MessageContent::OutputAudio { audio } => match audio.transcript.as_deref() {
+                        Some(transcript) => tokens(transcript),
+                        None => tokens(&audio.format) + estimator.attachment_overhead,
+                    },
                     MessageContent::FileInput { file } => match &file.source {
                         llm_suite_types::message::FileSource::Base64 { media_type, .. } => {
                             tokens(media_type) + estimator.attachment_overhead

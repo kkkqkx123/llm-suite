@@ -169,6 +169,22 @@ fn convert_parts(
                             }
                         }));
                     }
+                    MessageContent::OutputAudio { audio } => {
+                        // Generated speech is an inline media part on the way
+                        // back in as well: Gemini replays its own audio that
+                        // way, and refusing it would make a multi-turn audio
+                        // conversation impossible.
+                        let mime = audio
+                            .audio_format()
+                            .map(|format| format.media_type())
+                            .unwrap_or("audio/wav");
+                        parts.push(serde_json::json!({
+                            "inlineData": {
+                                "mimeType": mime,
+                                "data": audio.data,
+                            }
+                        }));
+                    }
                     MessageContent::FileInput { file } => {
                         // Documents carry on `inlineData` (base64) or
                         // `fileData` (gs://, Files API, YouTube only).
@@ -271,7 +287,15 @@ fn convert_parts(
                         kind,
                         payload,
                     } => {
-                        parts.push(native_block(provider, "gemini", kind, payload)?);
+                        // Streamed generated audio travels as a native block
+                        // because the stream event set has no audio variant;
+                        // its payload is the `inlineData` part it came from,
+                        // which is exactly what the request side wants back.
+                        if kind == super::part::OUTPUT_AUDIO_KIND {
+                            parts.push(replayed_output_audio(provider, payload)?);
+                        } else {
+                            parts.push(native_block(provider, "gemini", kind, payload)?);
+                        }
                     }
                 }
             }
@@ -423,6 +447,30 @@ fn function_response_part(
         response["id"] = serde_json::json!(call_id);
     }
     Ok(serde_json::json!({"functionResponse": response}))
+}
+
+/// Rebuild the `inlineData` part of a streamed generated-audio block.
+///
+/// The block is only legal in the format that produced it, and it has to carry
+/// the payload it was reported with: a bare marker would send an empty part
+/// back to the model.
+fn replayed_output_audio(
+    provider: &str,
+    payload: &serde_json::Value,
+) -> LlmResult<serde_json::Value> {
+    if provider != "gemini" {
+        return Err(crate::error::LlmError::ConfigError(format!(
+            "the native block `{}` belongs to the `{provider}` format; the gemini format \
+             cannot carry it",
+            super::part::OUTPUT_AUDIO_KIND
+        )));
+    }
+    let Some(inline) = payload.get("inlineData") else {
+        return Err(crate::error::LlmError::ConfigError(
+            "the streamed generated-audio block carries no `inlineData` field".to_string(),
+        ));
+    };
+    Ok(serde_json::json!({"inlineData": inline}))
 }
 
 #[cfg(test)]

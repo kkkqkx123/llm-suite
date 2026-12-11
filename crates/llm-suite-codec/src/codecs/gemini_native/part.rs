@@ -4,6 +4,12 @@
 //! the wire knowledge lives here once: the `thought` flag, the text, the
 //! function call and the thought signature that belongs to it.
 
+/// The native-block kind a streamed generated-audio part travels under.
+///
+/// The stream event set has no audio variant, so an audio part is forwarded
+/// as a native block under this kind and replayed from its `inlineData` field.
+pub const OUTPUT_AUDIO_KIND: &str = "output_audio";
+
 /// A Gemini content part, normalized into the shape the codec reports.
 #[derive(Debug, Clone)]
 pub enum Part {

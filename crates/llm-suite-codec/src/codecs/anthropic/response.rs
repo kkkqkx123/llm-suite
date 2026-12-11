@@ -197,6 +197,8 @@ pub fn parse_anthropic_response(body: &str) -> LlmResult<LlmResponseType> {
             completion_tokens_cost: None,
             total_cost: None,
             provider_total: crate::codecs::helpers::parse_provider_total(u),
+            audio_input_seconds: None,
+            audio_output_characters: None,
         }
     });
     if usage.as_ref().and_then(|u| u.provider_total).is_none() {

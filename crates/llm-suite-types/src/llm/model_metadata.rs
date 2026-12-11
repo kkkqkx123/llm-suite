@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-/// What a model is built for. Only `Chat` travels the gateway hot path
-/// today; `Image` / `Classifier` reserve the catalog shape for the later
-/// image-generation phase without widening the current request types.
+/// What a model is built for. `Chat` travels the gateway hot path;
+/// `Image` / `Classifier` reserve the catalog shape for the image and
+/// decision phases, and `Transcription` / `Speech` for the audio phase
+/// (`llm-suite-transcription` / `llm-suite-speech`). The catalog only has to
+/// name the capability; the request types stay per capability crate.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelType {
@@ -10,15 +12,22 @@ pub enum ModelType {
     Chat,
     Image,
     Classifier,
+    /// Speech-to-text (ASR).
+    Transcription,
+    /// Text-to-speech (TTS).
+    Speech,
 }
 
 /// Input modalities a model accepts. Used by the cross-provider message
-/// transform to decide whether image blocks survive the move.
+/// transform to decide whether image blocks survive the move, and by the
+/// audio capabilities to declare that a model takes audio at all.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InputModality {
     Text,
     Image,
+    /// Audio input: a chat `input_audio` block or an ASR model.
+    Audio,
 }
 
 /// One pricing tier: when the request input volume falls at or below
@@ -35,8 +44,12 @@ pub struct ModelCostTier {
 /// Per-million-token prices of one model entry in the catalog.
 ///
 /// Currency-agnostic: callers decide whether the numbers are USD, CNY or
-/// any other unit. `tiers` is empty for flat pricing; when present the
-/// first tier whose `up_to_tokens` covers the request input wins, and a
+/// any other unit. An audio-only model (a transcription or speech entry) has
+/// no token rate and sets both token prices to `0.0`, carrying its real price
+/// in `audio_input_per_second` / `audio_output_per_million_chars`.
+///
+/// `tiers` is empty for flat pricing; when present the first tier whose
+/// `up_to_tokens` covers the request input wins, and a
 /// `None` tier is the catch-all. Tier selection math lives in the token
 /// crate (`TokenPricing::rates_for` via `TokenPricing::from_model_cost`);
 /// this struct carries data only so the leaf stays dependency-free.
@@ -52,6 +65,16 @@ pub struct ModelCost {
     /// `None` falls back to `cache_write_per_mtok`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_1h_per_mtok: Option<f64>,
+    /// Price per second of transcribed audio (`whisper-1` and friends).
+    ///
+    /// Audio is priced in its own unit: neither a token rate nor a cache rate
+    /// applies to it, so a model entry that carries this field is billed from
+    /// the audio ledger and not from the token one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input_per_second: Option<f64>,
+    /// Price per million synthesized characters (most TTS services).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output_per_million_chars: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tiers: Option<Vec<ModelCostTier>>,
 }
@@ -97,6 +120,20 @@ impl ModelMetadata {
     pub fn supports_image(&self) -> bool {
         self.input_modalities.contains(&InputModality::Image)
     }
+
+    /// Whether the model accepts audio input (a chat `input_audio` block or
+    /// an ASR model entry).
+    pub fn supports_audio(&self) -> bool {
+        self.input_modalities.contains(&InputModality::Audio)
+    }
+
+    /// Whether the model produces audio rather than only consuming it.
+    pub fn is_audio_model(&self) -> bool {
+        matches!(
+            self.model_type,
+            ModelType::Transcription | ModelType::Speech
+        )
+    }
 }
 
 #[cfg(test)]
@@ -120,5 +157,45 @@ mod tests {
         assert!(!meta.supports_image());
         meta.input_modalities.push(InputModality::Image);
         assert!(meta.supports_image());
+    }
+
+    #[test]
+    fn audio_capability_follows_modalities_and_type() {
+        let mut meta = ModelMetadata {
+            id: "whisper-1".to_string(),
+            provider_id: "p".to_string(),
+            model_type: ModelType::Transcription,
+            format: None,
+            context_window: None,
+            max_output_tokens: None,
+            input_modalities: vec![InputModality::Audio],
+            reasoning: false,
+            thinking_levels: Vec::new(),
+            cost: None,
+        };
+        assert!(meta.supports_audio());
+        assert!(meta.is_audio_model());
+        assert!(!meta.supports_image());
+
+        meta.model_type = ModelType::Chat;
+        assert!(!meta.is_audio_model());
+        assert!(meta.supports_audio(), "a chat entry can still take audio");
+    }
+
+    #[test]
+    fn new_model_types_use_snake_case_wire_names() {
+        let encode =
+            |model_type: ModelType| serde_json::to_value(model_type).expect("serialize model type");
+        assert_eq!(
+            encode(ModelType::Transcription),
+            serde_json::json!("transcription")
+        );
+        assert_eq!(encode(ModelType::Speech), serde_json::json!("speech"));
+        assert_eq!(
+            serde_json::to_value(InputModality::Audio).expect("serialize modality"),
+            serde_json::json!("audio")
+        );
+        // An unknown value in an older file must not resolve to a variant.
+        assert!(serde_json::from_value::<ModelType>(serde_json::json!("realtime")).is_err());
     }
 }

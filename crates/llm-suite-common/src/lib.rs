@@ -8,13 +8,15 @@ pub mod exec;
 pub mod http;
 pub mod id;
 pub mod lock;
+pub mod media;
 pub mod provider_error;
 pub mod ratelimit;
 pub mod retry;
 pub mod time;
 
-pub use http::parse_retry_after_ms;
+pub use http::{base_content_type, parse_retry_after_ms, provider_error_from_response};
 pub use id::generate_id;
 pub use lock::lock_ok;
+pub use media::{build_multipart, read_audio, MultipartBody, MultipartPart};
 pub use provider_error::{ProviderError, ResilienceError};
 pub use time::now;

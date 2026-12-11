@@ -80,6 +80,25 @@ pub fn convert_messages(messages: &[Message]) -> LlmResult<Vec<serde_json::Value
                                 input_audio.format
                             )));
                         }
+                        // Nor an audio output one: generated speech cannot be
+                        // replayed into an Anthropic conversation. The
+                        // transcript can, and that is what a caller keeps
+                        // when it moves a conversation across providers.
+                        MessageContent::OutputAudio { audio } => {
+                            if let Some(transcript) = audio.transcript.as_deref() {
+                                if !transcript.trim().is_empty() {
+                                    blocks.push(
+                                        serde_json::json!({"type": "text", "text": transcript}),
+                                    );
+                                }
+                            } else {
+                                return Err(LlmError::ConfigError(
+                                    "anthropic messages cannot carry generated audio; replay the \
+                                     transcript instead"
+                                        .to_string(),
+                                ));
+                            }
+                        }
                         MessageContent::FileInput { file } => {
                             blocks.push(convert_document_block(file)?);
                         }

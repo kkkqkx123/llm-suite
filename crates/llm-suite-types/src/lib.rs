@@ -9,16 +9,20 @@
 //! independently publishable. Protocol-specific logic lives in
 //! `llm-suite-tool-call`, transport in the provider crates.
 
+pub mod audio;
 pub mod common;
 pub mod error;
 pub mod llm;
 pub mod message;
 pub mod tool;
 
+pub use audio::{
+    AlignedUnit, AudioAlignment, AudioFormat, AudioInput, AudioOutput, AudioSource, AudioUsage,
+};
 pub use common::{Id, Metadata, Timestamp};
 pub use error::{Error, Result};
 pub use message::{
     FileContent, FileDetail, FileSource, ImageDetail, ImageUrlContent, InputAudioContent,
     LlmFunctionCall, LlmToolCall, Message, MessageContent, MessageContentValue, MessageRole,
-    ToolResultContent, ToolUseContent,
+    OutputAudioContent, ToolResultContent, ToolUseContent,
 };

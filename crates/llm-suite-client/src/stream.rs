@@ -257,6 +257,8 @@ mod tests {
                 completion_tokens_cost: None,
                 total_cost: None,
                 provider_total: None,
+                audio_input_seconds: None,
+                audio_output_characters: None,
             },
         }));
 
@@ -294,6 +296,8 @@ mod tests {
                 completion_tokens_cost: None,
                 total_cost: None,
                 provider_total: None,
+                audio_input_seconds: None,
+                audio_output_characters: None,
             },
         }));
         // Anthropic `message_delta`: cumulative output, input may be omitted.
@@ -311,6 +315,8 @@ mod tests {
                 completion_tokens_cost: None,
                 total_cost: None,
                 provider_total: None,
+                audio_input_seconds: None,
+                audio_output_characters: None,
             },
         }));
 

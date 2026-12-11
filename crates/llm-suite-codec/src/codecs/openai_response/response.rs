@@ -145,6 +145,30 @@ pub fn parse_response_inner(body: &str) -> LlmResult<LlmResponseType> {
                                         refusal_parts.push(t.to_string());
                                     }
                                 }
+                                // The spoken answer of an audio-output model:
+                                // the base64 payload next to its transcript.
+                                Some("output_audio") => {
+                                    let audio = block
+                                        .get("data")
+                                        .and_then(|v| v.as_str())
+                                        .and_then(|data| {
+                                            crate::codecs::helpers::output_audio_block(
+                                                data,
+                                                block.get("format").and_then(|v| v.as_str()),
+                                                block
+                                                    .get("transcript")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(String::from),
+                                            )
+                                        });
+                                    if let Some(audio) = audio {
+                                        media_blocks.push(
+                                            llm_suite_types::message::MessageContent::OutputAudio {
+                                                audio,
+                                            },
+                                        );
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -632,6 +656,34 @@ mod tests {
                 assert_eq!(image_url.url, "data:image/png;base64,QUJD");
             }
             other => panic!("expected ImageUrl, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_output_audio_block_becomes_generated_speech() {
+        let body = r#"{
+            "id": "resp_1",
+            "model": "gpt-4o-audio-preview",
+            "status": "completed",
+            "output": [
+                {"type": "message", "content": [
+                    {"type": "output_text", "text": "Hallo"},
+                    {"type": "output_audio", "data": "UklGRiQAAABXQVZFZm10IBAAAAABAAEAwF0AAIC7AAACABAAZGF0YQAAAAA=", "transcript": "Hallo"}
+                ]}
+            ],
+            "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+        }"#;
+        let result = parse_response(body, &minimal_request()).expect("must parse");
+        let blocks = match &result.message.content {
+            llm_suite_types::message::MessageContentValue::Rich(blocks) => blocks,
+            other => panic!("expected rich content, got {other:?}"),
+        };
+        match blocks.last() {
+            Some(llm_suite_types::message::MessageContent::OutputAudio { audio }) => {
+                assert_eq!(audio.format, "wav");
+                assert_eq!(audio.transcript.as_deref(), Some("Hallo"));
+            }
+            other => panic!("expected OutputAudio, got {other:?}"),
         }
     }
 }

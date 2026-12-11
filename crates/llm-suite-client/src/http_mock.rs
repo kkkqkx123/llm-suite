@@ -9,12 +9,28 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// A parsed inbound HTTP request (body as UTF-8 lossy text).
+/// A parsed inbound HTTP request.
 #[derive(Debug, Clone)]
 pub struct MockRequest {
     pub method: String,
     pub path: String,
+    /// Request headers, lowercased names, in arrival order.
+    pub headers: Vec<(String, String)>,
+    /// Body decoded as UTF-8 lossy text (convenient for JSON and form bodies).
     pub body: String,
+    /// Body exactly as it arrived, for assertions on binary uploads.
+    pub raw_body: Vec<u8>,
+}
+
+impl MockRequest {
+    /// First value of `name` (case-insensitive), when the header was sent.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// The response to send back to the client.
@@ -23,6 +39,18 @@ pub enum MockResponse {
     Json { status: u16, body: String },
     /// Server-sent-events stream; each event is sent as one `data:` frame.
     Sse { status: u16, events: Vec<String> },
+    /// Binary response with an explicit content type (audio, images).
+    Binary {
+        status: u16,
+        content_type: String,
+        body: Vec<u8>,
+    },
+    /// Another response with extra headers layered on top (e.g. a
+    /// `Retry-After` on a 429).
+    WithHeaders {
+        inner: Box<MockResponse>,
+        headers: Vec<(String, String)>,
+    },
     /// JSON response sent after an asynchronous delay (timeout tests).
     Delayed {
         status: u16,
@@ -32,6 +60,20 @@ pub enum MockResponse {
 }
 
 impl MockResponse {
+    /// Adds a header to this response.
+    pub fn with_header(self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        match self {
+            MockResponse::WithHeaders { inner, mut headers } => {
+                headers.push((name.into(), value.into()));
+                MockResponse::WithHeaders { inner, headers }
+            }
+            other => MockResponse::WithHeaders {
+                inner: Box::new(other),
+                headers: vec![(name.into(), value.into())],
+            },
+        }
+    }
+
     pub fn ok_json(body: impl Into<String>) -> Self {
         Self::Json {
             status: 200,
@@ -43,6 +85,24 @@ impl MockResponse {
         Self::Json {
             status,
             body: body.into(),
+        }
+    }
+
+    /// A binary response, e.g. synthesized audio.
+    pub fn binary(content_type: impl Into<String>, body: Vec<u8>) -> Self {
+        Self::Binary {
+            status: 200,
+            content_type: content_type.into(),
+            body,
+        }
+    }
+
+    /// A binary response with a failing status, e.g. an error page.
+    pub fn binary_status(status: u16, content_type: impl Into<String>, body: Vec<u8>) -> Self {
+        Self::Binary {
+            status,
+            content_type: content_type.into(),
+            body,
         }
     }
 
@@ -185,11 +245,17 @@ async fn read_request(stream: &mut TcpStream) -> Option<MockRequest> {
     let path = parts.next()?.to_string();
 
     let mut content_length = 0usize;
+    let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {
-        let lower = line.to_ascii_lowercase();
-        if let Some(value) = lower.strip_prefix("content-length:") {
-            content_length = value.trim().parse().unwrap_or(0);
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_string();
+        if name == "content-length" {
+            content_length = value.parse().unwrap_or(0);
         }
+        headers.push((name, value));
     }
 
     while buf.len() < header_end + 4 + content_length {
@@ -200,20 +266,39 @@ async fn read_request(stream: &mut TcpStream) -> Option<MockRequest> {
         buf.extend_from_slice(&chunk[..n]);
     }
 
-    let body = String::from_utf8_lossy(&buf[header_end + 4..]).to_string();
-    Some(MockRequest { method, path, body })
+    // Exactly `content_length` bytes: a keep-alive style trailing frame must
+    // not leak into the recorded body.
+    let raw_body = buf[header_end + 4..]
+        .get(..content_length)
+        .or_else(|| buf.get(header_end + 4..))
+        .unwrap_or(&[])
+        .to_vec();
+    let body = String::from_utf8_lossy(&raw_body).to_string();
+    Some(MockRequest {
+        method,
+        path,
+        headers,
+        body,
+        raw_body,
+    })
 }
 
 async fn write_response(stream: &mut TcpStream, response: MockResponse) {
+    let (extra, response) = peel_headers(response, Vec::new());
+    let extra_headers = extra
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
     match response {
         MockResponse::Json { status, body } => {
-            let reason = reason_phrase(status);
-            let head = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes()).await;
-            let _ = stream.write_all(body.as_bytes()).await;
+            write_buffered(
+                stream,
+                status,
+                "application/json",
+                &extra_headers,
+                body.as_bytes(),
+            )
+            .await;
         }
         MockResponse::Delayed {
             status,
@@ -221,17 +306,25 @@ async fn write_response(stream: &mut TcpStream, response: MockResponse) {
             delay,
         } => {
             tokio::time::sleep(delay).await;
-            let reason = reason_phrase(status);
-            let head = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(head.as_bytes()).await;
-            let _ = stream.write_all(body.as_bytes()).await;
+            write_buffered(
+                stream,
+                status,
+                "application/json",
+                &extra_headers,
+                body.as_bytes(),
+            )
+            .await;
+        }
+        MockResponse::Binary {
+            status,
+            content_type,
+            body,
+        } => {
+            write_buffered(stream, status, &content_type, &extra_headers, &body).await;
         }
         MockResponse::Sse { status, events } => {
             let head = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+                "HTTP/1.1 {status} OK\r\nContent-Type: text/event-stream\r\n{extra_headers}Connection: close\r\n\r\n"
             );
             let _ = stream.write_all(head.as_bytes()).await;
             let _ = stream.flush().await;
@@ -242,7 +335,43 @@ async fn write_response(stream: &mut TcpStream, response: MockResponse) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         }
+        MockResponse::WithHeaders { .. } => {
+            unreachable!("header wrappers are peeled before writing")
+        }
     }
+}
+
+/// Splits the `WithHeaders` wrappers off a response, outermost first.
+fn peel_headers(
+    response: MockResponse,
+    mut headers: Vec<(String, String)>,
+) -> (Vec<(String, String)>, MockResponse) {
+    match response {
+        MockResponse::WithHeaders {
+            inner,
+            headers: own,
+        } => {
+            headers.extend(own);
+            peel_headers(*inner, headers)
+        }
+        other => (headers, other),
+    }
+}
+
+async fn write_buffered(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    extra_headers: &str,
+    body: &[u8],
+) {
+    let reason = reason_phrase(status);
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(body).await;
 }
 
 fn reason_phrase(status: u16) -> &'static str {

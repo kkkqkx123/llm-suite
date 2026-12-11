@@ -58,5 +58,7 @@ pub fn merge_usage(
         completion_tokens_cost: u.completion_tokens_cost.or(prev.completion_tokens_cost),
         total_cost: u.total_cost.or(prev.total_cost),
         provider_total: None,
+        audio_input_seconds: None,
+        audio_output_characters: None,
     }
 }
