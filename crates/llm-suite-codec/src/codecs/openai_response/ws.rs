@@ -403,7 +403,9 @@ mod tests {
             "error": {"code": "server_error", "message": "overloaded"}
         });
         match classify_error_frame(&payload) {
-            LlmError::ProviderError { status, message, .. } => {
+            LlmError::ProviderError {
+                status, message, ..
+            } => {
                 assert_eq!(status, Some(503));
                 assert_eq!(message, "overloaded");
             }

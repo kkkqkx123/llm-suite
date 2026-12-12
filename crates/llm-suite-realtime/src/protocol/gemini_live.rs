@@ -180,9 +180,7 @@ impl GeminiLive {
     /// A `realtimeInput.media_chunks` end-of-turn marker (empty audio), used
     /// by some deployments to prompt a response.
     pub fn end_of_turn() -> Outbound {
-        Outbound::text(
-            r#"{"realtime_input":{"media_chunks":[]}}"#,
-        )
+        Outbound::text(r#"{"realtime_input":{"media_chunks":[]}}"#)
     }
 }
 
@@ -193,13 +191,19 @@ mod tests {
 
     #[test]
     fn endpoint_carries_the_key_and_setup_is_first() {
-        let mut cfg = RealtimeConfig::new("https://generativelanguage.googleapis.com", "gemini-2.0-flash-live", RealtimeProtocolKind::GeminiLive);
+        let mut cfg = RealtimeConfig::new(
+            "https://generativelanguage.googleapis.com",
+            "gemini-2.0-flash-live",
+            RealtimeProtocolKind::GeminiLive,
+        );
         cfg.api_key = Some("k".into());
         let url = GeminiLive.endpoint(&cfg).unwrap();
         assert!(url.contains("BidiGenerateContent"));
         assert!(url.contains("key=k"));
         let frames = GeminiLive.initial_frames(&cfg).unwrap();
-        let Outbound::Text(text) = &frames[0] else { panic!("text") };
+        let Outbound::Text(text) = &frames[0] else {
+            panic!("text")
+        };
         assert!(text.contains("\"setup\""));
         assert!(text.contains("models/gemini-2.0-flash-live"));
     }
@@ -215,6 +219,8 @@ mod tests {
             r#"{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"aGVsbG8="}}]}}}"#.into(),
         );
         let events = GeminiLive.decode(&audio).unwrap();
-        assert!(events.iter().any(|e| matches!(e, RealtimeEvent::OutputAudio { bytes, .. } if bytes.as_ref() == b"hello")));
+        assert!(events.iter().any(
+            |e| matches!(e, RealtimeEvent::OutputAudio { bytes, .. } if bytes.as_ref() == b"hello")
+        ));
     }
 }

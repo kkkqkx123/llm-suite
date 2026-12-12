@@ -28,12 +28,16 @@ impl LiveSynthesizer {
 
     /// Send a text fragment to synthesize.
     pub async fn push_text(&mut self, text: &str) -> Result<()> {
-        self.session.send(ElevenLabsStreamInput::encode_text(text)).await
+        self.session
+            .send(ElevenLabsStreamInput::encode_text(text))
+            .await
     }
 
     /// Flush the stream: synthesis of everything sent so far is finalized.
     pub async fn flush(&mut self) -> Result<()> {
-        self.session.send(ElevenLabsStreamInput::encode_text("")).await
+        self.session
+            .send(ElevenLabsStreamInput::encode_text(""))
+            .await
     }
 
     /// Pull the next audio fragment. Text/other events are skipped; an end of

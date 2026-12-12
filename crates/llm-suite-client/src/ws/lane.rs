@@ -244,7 +244,10 @@ impl LaneTable {
                     "websocket lane buffer overflow".to_string(),
                 )));
                 tracing::warn!(
-                    stream_id = self.lanes[index].stream_id.as_deref().unwrap_or("(default)"),
+                    stream_id = self.lanes[index]
+                        .stream_id
+                        .as_deref()
+                        .unwrap_or("(default)"),
                     "websocket lane buffer full"
                 );
                 drop(item);
@@ -409,7 +412,9 @@ mod tests {
         let (index, _rx, stream_id) = table.acquire(Some("planner")).expect("lane");
         assert_eq!(stream_id.as_deref(), Some("planner"));
 
-        let busy = table.acquire(Some("planner")).expect_err("lane must be busy");
+        let busy = table
+            .acquire(Some("planner"))
+            .expect_err("lane must be busy");
         assert!(matches!(&busy, LlmError::WsLaneBusy(id) if id == "planner"));
         assert!(!busy.is_retryable(), "a busy lane is a caller bug");
 
@@ -425,7 +430,10 @@ mod tests {
         let _b = table.acquire(None).expect("second");
         let denied = table.acquire(None).expect_err("third must be denied");
         assert!(matches!(denied, LlmError::WsLaneLimitReached));
-        assert!(denied.is_retryable(), "another connection can take the turn");
+        assert!(
+            denied.is_retryable(),
+            "another connection can take the turn"
+        );
     }
 
     #[test]
@@ -433,7 +441,9 @@ mod tests {
         let mut table = table(2, 16);
         let _a = table.acquire(Some("a")).expect("a");
         let _b = table.acquire(Some("b")).expect("b");
-        let denied = table.acquire(Some("c")).expect_err("third name must be denied");
+        let denied = table
+            .acquire(Some("c"))
+            .expect_err("third name must be denied");
         assert!(matches!(denied, LlmError::WsLaneLimitReached));
     }
 
@@ -456,7 +466,10 @@ mod tests {
 
         assert!(table.dispatch(Some("lane-b"), Ok(WsFrame::default())));
         assert!(b_rx.try_recv().is_ok());
-        assert!(a_rx.try_recv().is_err(), "the other lane must stay untouched");
+        assert!(
+            a_rx.try_recv().is_err(),
+            "the other lane must stay untouched"
+        );
 
         // An unknown id is delivered to the implicit lane when one is active.
         let (_implicit, mut implicit_rx, _) = table.acquire(None).expect("implicit");

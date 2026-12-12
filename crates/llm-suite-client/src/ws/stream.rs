@@ -130,7 +130,10 @@ impl WsMessageStream {
                     MessageStreamToolCallDelta {
                         index,
                         id: item.get("id").and_then(|v| v.as_str()).map(String::from),
-                        call_id: item.get("call_id").and_then(|v| v.as_str()).map(String::from),
+                        call_id: item
+                            .get("call_id")
+                            .and_then(|v| v.as_str())
+                            .map(String::from),
                         name: Some(name.to_string()),
                         arguments: item
                             .get("arguments")
@@ -192,7 +195,10 @@ impl WsMessageStream {
         let MessageStreamEvent::FinalMessage(mut final_message) = event else {
             return event;
         };
-        let metadata = final_message.message.metadata.get_or_insert_with(Default::default);
+        let metadata = final_message
+            .message
+            .metadata
+            .get_or_insert_with(Default::default);
         if self.warmup {
             metadata.insert(WS_WARMUP_KEY.to_string(), serde_json::json!(true));
         }
@@ -275,7 +281,9 @@ impl MessageStream for WsMessageStream {
                         // an `Err`: only they can decide to re-send the full
                         // input. Every other error keeps the SSE event shape,
                         // so an existing consumer sees no difference.
-                        if let Some(LlmError::PreviousResponseNotFound(message)) = frame.error.take() {
+                        if let Some(LlmError::PreviousResponseNotFound(message)) =
+                            frame.error.take()
+                        {
                             self.done = true;
                             return Some(Err(LlmError::PreviousResponseNotFound(message)));
                         }

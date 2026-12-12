@@ -15,9 +15,7 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use llm_suite_gateway::LlmGateway;
 use llm_suite_message::message_builder::user_text;
-use llm_suite_types::llm::{
-    LlmFormat, LlmProfile, LlmRequest, LlmWsTransport, MessageStreamEvent,
-};
+use llm_suite_types::llm::{LlmFormat, LlmProfile, LlmRequest, LlmWsTransport, MessageStreamEvent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -176,7 +174,10 @@ async fn a_ws_profile_streams_over_the_socket() {
     // once the stream finished.
     let connections = gateway.ws_connections();
     assert_eq!(connections.len(), 1, "{connections:?}");
-    assert_eq!(connections[0].in_flight, 0, "the turn must release its lane");
+    assert_eq!(
+        connections[0].in_flight, 0,
+        "the turn must release its lane"
+    );
     assert!(connections[0].endpoint.contains("/v1/responses"));
 
     server.await.expect("server task");
@@ -290,7 +291,9 @@ async fn a_ws_profile_on_a_format_without_a_socket_is_refused_at_build_time() {
         },
     );
     profile.format = LlmFormat::OpenaiChat;
-    gateway.register_profile(profile).expect("profile registers");
+    gateway
+        .register_profile(profile)
+        .expect("profile registers");
 
     // The transport is built on first use, so the mismatch surfaces there —
     // never as a silent HTTP call that ignores the enabled flag.

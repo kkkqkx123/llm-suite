@@ -138,7 +138,9 @@ impl MediaEndpoint {
         cfg.api_key = self.api_key;
         cfg.api_key_header = match protocol {
             llm_suite_realtime::RealtimeProtocolKind::ElevenLabs => Some("xi-api-key".to_string()),
-            llm_suite_realtime::RealtimeProtocolKind::DeepgramLive => Some("Authorization".to_string()),
+            llm_suite_realtime::RealtimeProtocolKind::DeepgramLive => {
+                Some("Authorization".to_string())
+            }
             _ => None,
         };
         cfg.proxy = self.proxy;

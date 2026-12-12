@@ -14,10 +14,10 @@ use crate::config::RealtimeConfig;
 use crate::error::Result;
 use crate::events::RealtimeEvent;
 
-pub(crate) mod helpers;
 pub mod deepgram_live;
 pub mod elevenlabs_ws;
 pub mod gemini_live;
+pub(crate) mod helpers;
 pub mod openai_realtime;
 pub mod openai_transcription;
 

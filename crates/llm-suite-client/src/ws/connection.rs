@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 use llm_suite_codec::error::{LlmError, LlmResult};
 use llm_suite_codec::LlmCodec;
 use llm_suite_socket::{
-    AgingPolicy, Inbound, Outbound, OverflowPolicy, Socket, SocketConfig, SocketError, SocketHandle,
-    TlsPolicy,
+    AgingPolicy, Inbound, Outbound, OverflowPolicy, Socket, SocketConfig, SocketError,
+    SocketHandle, TlsPolicy,
 };
 
 use super::lane::{FrameRx, LaneGuard, LaneLimit, LaneTable};
@@ -246,10 +246,7 @@ impl WsConnection {
                 .shared
                 .reason()
                 .unwrap_or_else(|| "connection closed".to_string());
-            return Err(LlmError::WsClosed {
-                code: None,
-                reason,
-            });
+            return Err(LlmError::WsClosed { code: None, reason });
         }
 
         let table = Arc::clone(&self.shared.lanes);
@@ -305,13 +302,15 @@ impl WsConnection {
         }
 
         let text = serde_json::to_string(&body)?;
-        self.socket.try_send(Outbound::Text(text)).map_err(|err| match err {
-            // The writer stopped draining: report instead of waiting forever.
-            SocketError::Backpressure { .. } => LlmError::StreamError(
-                "websocket outbound queue is full; the writer task is not draining".to_string(),
-            ),
-            other => map_socket_error(other),
-        })
+        self.socket
+            .try_send(Outbound::Text(text))
+            .map_err(|err| match err {
+                // The writer stopped draining: report instead of waiting forever.
+                SocketError::Backpressure { .. } => LlmError::StreamError(
+                    "websocket outbound queue is full; the writer task is not draining".to_string(),
+                ),
+                other => map_socket_error(other),
+            })
     }
 
     /// Warm the request state (`generate: false`) and return the response id
@@ -372,11 +371,9 @@ impl WsConnection {
         for (name, value) in &self.headers {
             request = request.header(name.as_str(), value.as_str());
         }
-        let response = request.send().await.map_err(|err| {
-            LlmError::WsClosed {
-                code: None,
-                reason: format!("cancel request failed: {err}"),
-            }
+        let response = request.send().await.map_err(|err| LlmError::WsClosed {
+            code: None,
+            reason: format!("cancel request failed: {err}"),
         })?;
         if !response.status().is_success() {
             return Err(LlmError::ProviderError {
@@ -393,10 +390,7 @@ impl WsConnection {
     /// The window replaces `input` on the next socket turn and starts a new
     /// chain (no `previous_response_id`), per the endpoint's contract.
     pub async fn compact(&self, body: serde_json::Value) -> LlmResult<serde_json::Value> {
-        let url = format!(
-            "{}/compact",
-            self.http_endpoint.trim_end_matches('/')
-        );
+        let url = format!("{}/compact", self.http_endpoint.trim_end_matches('/'));
         let mut request = self.http.post(&url).json(&body);
         for (name, value) in &self.headers {
             request = request.header(name.as_str(), value.as_str());
@@ -569,10 +563,7 @@ mod tests {
         WsConnectConfig {
             endpoint: "wss://gw.test/v1/responses".to_string(),
             http_endpoint: "https://gw.test/v1/responses".to_string(),
-            headers: vec![(
-                "Authorization".to_string(),
-                "Bearer sk-secret".to_string(),
-            )],
+            headers: vec![("Authorization".to_string(), "Bearer sk-secret".to_string())],
             proxy: None,
             no_proxy: Vec::new(),
             connect_timeout: None,
@@ -598,9 +589,7 @@ mod tests {
         assert_eq!(socket.tls, TlsPolicy::Verify);
         assert_eq!(socket.inbound_capacity, LANE_BUFFER_DEPTH);
         // Rotation stays on, at the profile's age.
-        assert!(socket
-            .aging
-            .expired(Duration::from_secs(60)));
+        assert!(socket.aging.expired(Duration::from_secs(60)));
         assert!(!socket.aging.expired(Duration::from_secs(59)));
     }
 
@@ -623,9 +612,10 @@ mod tests {
             map_socket_error(SocketError::Proxy("x".to_string())),
             LlmError::ProxyError(_)
         ));
-        match map_socket_error(SocketError::Closed(
-            llm_suite_socket::CloseInfo::remote(Some(1011), "boom"),
-        )) {
+        match map_socket_error(SocketError::Closed(llm_suite_socket::CloseInfo::remote(
+            Some(1011),
+            "boom",
+        ))) {
             LlmError::WsClosed { code, reason } => {
                 assert_eq!(code, Some(1011));
                 assert_eq!(reason, "boom");

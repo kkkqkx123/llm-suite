@@ -5,10 +5,10 @@ pub mod error;
 pub mod generation;
 pub mod registry;
 
+pub use codecs::shared::{apply_auth_and_headers, endpoint_url};
 pub use codecs::{
     create_codec, AnthropicCodec, GeminiNativeCodec, LlmCodec, OpenaiChatCodec, OpenaiResponseCodec,
 };
-pub use codecs::shared::{apply_auth_and_headers, endpoint_url};
 pub use error::{LlmError, LlmResult};
 pub use generation::{
     apply_anthropic, apply_compat_strict, apply_gemini_generation_config, apply_openai_chat,

@@ -172,21 +172,18 @@ impl TranscriptionProvider for ElevenLabsTranscriptionProvider {
                 "elevenlabs speech-to-text has no free-form prompt parameter".to_string(),
             ));
         }
-        let mut outgoing = self
-            .client
-            .post(&self.config.base_url);
-        if let Some(streaming) = llm_suite_common::media::StreamingMultipart::should_stream(
-            &request.audio,
-        )?
-        .then(|| {
-            let AudioSource::Path { path } = &request.audio.source else {
-                return None;
-            };
-            let parts = self.build_parts(request, Vec::new());
-            let boundary = llm_suite_common::media::new_boundary();
-            Some((path.clone(), parts, boundary))
-        })
-        .flatten()
+        let mut outgoing = self.client.post(&self.config.base_url);
+        if let Some(streaming) =
+            llm_suite_common::media::StreamingMultipart::should_stream(&request.audio)?
+                .then(|| {
+                    let AudioSource::Path { path } = &request.audio.source else {
+                        return None;
+                    };
+                    let parts = self.build_parts(request, Vec::new());
+                    let boundary = llm_suite_common::media::new_boundary();
+                    Some((path.clone(), parts, boundary))
+                })
+                .flatten()
         {
             let (path, parts, boundary) = streaming;
             let streaming = llm_suite_common::media::StreamingMultipart::new(

@@ -190,7 +190,9 @@ mod tests {
     async fn frames_keep_their_order_and_the_terminal_frame_is_last() {
         let queue = InboundQueue::new(8, OverflowPolicy::FailTurn);
         queue.push(text("a")).unwrap();
-        queue.push(Ok(Inbound::Binary(Bytes::from_static(b"\xff")))).unwrap();
+        queue
+            .push(Ok(Inbound::Binary(Bytes::from_static(b"\xff"))))
+            .unwrap();
         queue.close(CloseInfo::remote(Some(1000), "done"));
 
         let mut seen = Vec::new();
@@ -211,7 +213,10 @@ mod tests {
         queue.push(text("b")).unwrap();
 
         let error = queue.push(text("c")).expect_err("the queue is full");
-        assert!(matches!(error, SocketError::Backpressure { queue: "inbound" }));
+        assert!(matches!(
+            error,
+            SocketError::Backpressure { queue: "inbound" }
+        ));
 
         // The error is what the consumer sees first; nothing pretends the
         // dropped frames were delivered.

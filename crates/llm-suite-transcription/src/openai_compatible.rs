@@ -316,7 +316,8 @@ impl OpenAiCompatibleTranscriptionProvider {
         };
         let parts = self.build_parts(request, Vec::new(), stream);
         let boundary = llm_suite_common::media::new_boundary();
-        let streaming = StreamingMultipart::new(&boundary, &parts, path, request.audio.format).await?;
+        let streaming =
+            StreamingMultipart::new(&boundary, &parts, path, request.audio.format).await?;
         Ok(Some(streaming))
     }
 

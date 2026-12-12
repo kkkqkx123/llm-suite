@@ -74,9 +74,15 @@ mod tests {
 
     #[test]
     fn initial_update_declares_transcription_session() {
-        let cfg = RealtimeConfig::new("https://api.openai.com", "gpt-4o-transcribe", RealtimeProtocolKind::OpenAiTranscription);
+        let cfg = RealtimeConfig::new(
+            "https://api.openai.com",
+            "gpt-4o-transcribe",
+            RealtimeProtocolKind::OpenAiTranscription,
+        );
         let frames = OpenAiTranscription.initial_frames(&cfg).unwrap();
-        let Outbound::Text(text) = &frames[0] else { panic!("text expected") };
+        let Outbound::Text(text) = &frames[0] else {
+            panic!("text expected")
+        };
         let json: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(json["session"]["type"], "transcription");
         assert!(json["session"].get("modalities").is_none());

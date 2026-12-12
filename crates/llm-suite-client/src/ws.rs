@@ -28,8 +28,8 @@ pub mod stream;
 pub use connection::{WsConnectConfig, WsConnection, WsOptions};
 // Re-exported so the gateway can stage a TLS policy (e.g. a self-signed local
 // endpoint) without taking a direct dependency on the socket crate.
-pub use llm_suite_socket::TlsPolicy;
 pub use lane::{LaneGuard, LaneLimit};
+pub use llm_suite_socket::TlsPolicy;
 pub use pool::{WsPool, WsPoolEntry};
 pub use stream::WsMessageStream;
 
@@ -83,12 +83,7 @@ impl WsConnector {
         codec: Arc<dyn LlmCodec>,
     ) -> llm_suite_codec::error::LlmResult<Arc<WsConnection>> {
         self.pool
-            .get_or_connect_with(
-                self.key.as_str(),
-                self.config.clone(),
-                codec,
-                self.options,
-            )
+            .get_or_connect_with(self.key.as_str(), self.config.clone(), codec, self.options)
             .await
     }
 

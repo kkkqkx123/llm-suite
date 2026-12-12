@@ -71,17 +71,16 @@ async fn a_deepgram_session_streams_audio_and_maps_transcript_events() {
     cfg.query_params
         .insert("sample_rate".into(), "16000".into());
 
-    let session = Session::open(
-        DeepgramLive,
-        cfg,
-        Some(AudioStreamFormat::pcm16(16_000, 1)),
-    )
-    .await
-    .expect("session opens");
+    let session = Session::open(DeepgramLive, cfg, Some(AudioStreamFormat::pcm16(16_000, 1)))
+        .await
+        .expect("session opens");
     let mut transcriber = llm_suite_realtime::LiveTranscriber::new(session);
 
     // Binary uplink: the server only sends results after it sees one.
-    transcriber.push_audio(b"pcm-audio").await.expect("push audio");
+    transcriber
+        .push_audio(b"pcm-audio")
+        .await
+        .expect("push audio");
 
     let mut events = Vec::new();
     while let Some(event) = transcriber.next_event().await {
@@ -114,25 +113,23 @@ async fn a_deepgram_session_streams_audio_and_maps_transcript_events() {
         "final segment must be delivered: {events:?}"
     );
     assert!(
-        events.iter().any(|e| matches!(
-            e,
-            TranscriptEvent::Done { usage: Some(_), .. }
-        )),
+        events
+            .iter()
+            .any(|e| matches!(e, TranscriptEvent::Done { usage: Some(_), .. })),
         "usage must reach the Done event: {events:?}"
     );
 }
 
 #[tokio::test]
 async fn a_mismatched_audio_format_fails_before_connecting() {
-    let cfg = RealtimeConfig::new("http://127.0.0.1:1", "nova-2", RealtimeProtocolKind::DeepgramLive);
+    let cfg = RealtimeConfig::new(
+        "http://127.0.0.1:1",
+        "nova-2",
+        RealtimeProtocolKind::DeepgramLive,
+    );
     // Deepgram's required format is 24 kHz by default; a 16 kHz host must be
     // rejected at open time — the library never resamples.
-    let result = Session::open(
-        DeepgramLive,
-        cfg,
-        Some(AudioStreamFormat::pcm16(8_000, 1)),
-    )
-    .await;
+    let result = Session::open(DeepgramLive, cfg, Some(AudioStreamFormat::pcm16(8_000, 1))).await;
     assert!(result.is_err(), "a format mismatch must fail");
     let err = result.err().unwrap().to_string();
     assert!(err.contains("format mismatch"), "{err}");

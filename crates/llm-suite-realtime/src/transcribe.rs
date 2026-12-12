@@ -49,9 +49,7 @@ impl<P: RealtimeProtocol> LiveTranscriber<P> {
             // OpenAI-style protocols accept `input_audio_buffer.commit`;
             // Deepgram (binary uplink) has `Finalize`, handled by the session's
             // protocol helper through the generic control-frame path.
-            let frame = llm_suite_socket::Outbound::text(
-                r#"{"type":"input_audio_buffer.commit"}"#,
-            );
+            let frame = llm_suite_socket::Outbound::text(r#"{"type":"input_audio_buffer.commit"}"#);
             self.session.send(frame).await
         } else {
             let frame = llm_suite_socket::Outbound::text(r#"{"type":"Finalize"}"#);

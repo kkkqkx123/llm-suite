@@ -153,9 +153,9 @@ impl SocketHandle {
         }
         match self.data.try_send(frame) {
             Ok(()) => Ok(()),
-            Err(mpsc::error::TrySendError::Full(_)) => Err(SocketError::Backpressure {
-                queue: "outbound",
-            }),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(SocketError::Backpressure { queue: "outbound" })
+            }
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 Err(SocketError::Closed(CloseInfo::local("writer task is gone")))
             }
@@ -163,9 +163,9 @@ impl SocketHandle {
     }
 
     fn send_ctrl(&self, frame: Outbound) -> SocketResult<()> {
-        self.ctrl.send(frame).map_err(|_| {
-            SocketError::Closed(CloseInfo::local("writer task is gone"))
-        })
+        self.ctrl
+            .send(frame)
+            .map_err(|_| SocketError::Closed(CloseInfo::local("writer task is gone")))
     }
 
     fn check_size(&self, frame: &Outbound) -> SocketResult<()> {
@@ -237,9 +237,10 @@ impl Socket {
     /// Open the socket: resolve the route, run the handshake, start both
     /// tasks.
     pub async fn connect(config: &SocketConfig) -> SocketResult<Self> {
-        let uri = config.url.parse::<tokio_tungstenite::tungstenite::http::Uri>().map_err(
-            |err| SocketError::Connect(format!("invalid websocket endpoint: {err}")),
-        )?;
+        let uri = config
+            .url
+            .parse::<tokio_tungstenite::tungstenite::http::Uri>()
+            .map_err(|err| SocketError::Connect(format!("invalid websocket endpoint: {err}")))?;
         let host = uri
             .host()
             .ok_or_else(|| SocketError::Connect("websocket endpoint has no host".to_string()))?
@@ -269,9 +270,10 @@ impl Socket {
         )
         .await?;
 
-        let mut request = config.url.clone().into_client_request().map_err(|err| {
-            SocketError::Connect(format!("invalid websocket handshake: {err}"))
-        })?;
+        let mut request =
+            config.url.clone().into_client_request().map_err(|err| {
+                SocketError::Connect(format!("invalid websocket handshake: {err}"))
+            })?;
         for (name, value) in &config.headers {
             let lower = name.to_ascii_lowercase();
             // Reserved handshake headers are produced by the client; setting
@@ -298,7 +300,10 @@ impl Socket {
                 }
                 _ => {
                     // Never log the value: it is commonly a bearer token.
-                    tracing::warn!(header_name = name.as_str(), "dropping invalid websocket header");
+                    tracing::warn!(
+                        header_name = name.as_str(),
+                        "dropping invalid websocket header"
+                    );
                 }
             }
         }
@@ -595,7 +600,10 @@ mod tests {
             data,
             ctrl,
             shared,
-            queue: Arc::new(InboundQueue::new(4, crate::config::OverflowPolicy::FailTurn)),
+            queue: Arc::new(InboundQueue::new(
+                4,
+                crate::config::OverflowPolicy::FailTurn,
+            )),
             max_frame: Some(4),
         };
         let error = handle

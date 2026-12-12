@@ -226,16 +226,18 @@ impl LlmGateway {
         let provider_id = profile.provider_id.clone();
         let format = profile.format.clone();
         let accounting = llm_token::token_accounting(&format);
-        Ok(impl_client.with_retry_observer(Arc::new(move |_descriptor| {
-            metrics.record_retry(&llm_token::LlmCallContext {
-                model: Some(model.clone()),
-                profile_id: Some(profile_id.clone()),
-                provider_id: provider_id.clone(),
-                format: Some(format.as_str().to_string()),
-                execution_id: None,
-                accounting,
-            });
-        })))
+        Ok(
+            impl_client.with_retry_observer(Arc::new(move |_descriptor| {
+                metrics.record_retry(&llm_token::LlmCallContext {
+                    model: Some(model.clone()),
+                    profile_id: Some(profile_id.clone()),
+                    provider_id: provider_id.clone(),
+                    format: Some(format.as_str().to_string()),
+                    execution_id: None,
+                    accounting,
+                });
+            })),
+        )
     }
 
     /// Drop every cached client that belongs to the given profile id.

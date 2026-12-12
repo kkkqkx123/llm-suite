@@ -9,7 +9,9 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use llm_suite_socket::{AgingPolicy, Inbound, Outbound, OverflowPolicy, Socket, SocketConfig, TlsPolicy};
+use llm_suite_socket::{
+    AgingPolicy, Inbound, Outbound, OverflowPolicy, Socket, SocketConfig, TlsPolicy,
+};
 use llm_suite_types::AudioStreamFormat;
 use tokio::time::Instant;
 
@@ -42,7 +44,11 @@ pub struct Session<P: RealtimeProtocol> {
 impl<P: RealtimeProtocol> Session<P> {
     /// Open a session: build the socket config from the shared transport
     /// settings, connect, then send the protocol's initial frames.
-    pub async fn open(protocol: P, config: RealtimeConfig, validate_format: Option<AudioStreamFormat>) -> Result<Self> {
+    pub async fn open(
+        protocol: P,
+        config: RealtimeConfig,
+        validate_format: Option<AudioStreamFormat>,
+    ) -> Result<Self> {
         config.validate()?;
         if let Some(host_format) = validate_format {
             let required = protocol.required_format(&config);
@@ -128,7 +134,10 @@ impl<P: RealtimeProtocol> Session<P> {
             }
             Err(llm_suite_socket::SocketError::Backpressure { .. }) => {
                 self.audio_dropped += 1;
-                tracing::warn!(dropped = self.audio_dropped, "realtime audio frame dropped (queue full)");
+                tracing::warn!(
+                    dropped = self.audio_dropped,
+                    "realtime audio frame dropped (queue full)"
+                );
                 Ok(())
             }
             Err(err) => Err(from_socket(err)),
@@ -196,7 +205,11 @@ impl<P: RealtimeProtocol> Session<P> {
             return Ok(());
         }
         self.state = SessionState::Closing;
-        if let Err(err) = self.socket.send(Outbound::Close(Some((1000, "session closed".into())))).await {
+        if let Err(err) = self
+            .socket
+            .send(Outbound::Close(Some((1000, "session closed".into()))))
+            .await
+        {
             tracing::debug!(error = %err, "realtime close frame failed");
         }
         self.socket.close();

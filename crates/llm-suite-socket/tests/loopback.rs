@@ -16,9 +16,7 @@ use llm_suite_socket::{
 /// return the port it listens on.
 async fn spawn_server<F, Fut>(handler: F) -> u16
 where
-    F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut
-        + Send
-        + 'static,
+    F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send,
 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -138,7 +136,7 @@ async fn a_non_utf8_binary_downlink_is_delivered_instead_of_killing_the_socket()
 
 #[tokio::test]
 async fn a_server_close_code_is_preserved() {
-    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
 
     let port = spawn_server(|mut socket| async move {
         let _ = socket.next().await;

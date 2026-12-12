@@ -24,7 +24,9 @@ fn protocol_kind(hint: Option<&str>) -> LlmResult<RealtimeProtocolKind> {
     match hint.map(str::to_ascii_lowercase).as_deref() {
         Some("deepgram") => Ok(RealtimeProtocolKind::DeepgramLive),
         Some("elevenlabs") => Ok(RealtimeProtocolKind::ElevenLabs),
-        Some("openai-realtime") | Some("openai_realtime") => Ok(RealtimeProtocolKind::OpenAiRealtime),
+        Some("openai-realtime") | Some("openai_realtime") => {
+            Ok(RealtimeProtocolKind::OpenAiRealtime)
+        }
         Some("openai-transcription") | Some("openai_transcription") => {
             Ok(RealtimeProtocolKind::OpenAiTranscription)
         }
@@ -66,10 +68,7 @@ impl LlmGateway {
     }
 
     /// Open a live synthesis session for an ElevenLabs stream-input profile.
-    pub async fn open_live_synthesizer(
-        &self,
-        profile_id: &str,
-    ) -> LlmResult<LiveSynthesizer> {
+    pub async fn open_live_synthesizer(&self, profile_id: &str) -> LlmResult<LiveSynthesizer> {
         let endpoint = self
             .resolve_media_endpoint(profile_id, MediaKind::Realtime)
             .await?;

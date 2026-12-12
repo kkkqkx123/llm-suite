@@ -120,13 +120,11 @@ impl RealtimeProtocol for DeepgramLive {
                     .get("message")
                     .and_then(|v| v.as_str())
                     .unwrap_or("deepgram error");
-                events.push(RealtimeEvent::ProviderError(
-                    ProviderError::Provider {
-                        status: 400,
-                        message: message.to_string(),
-                        retry_after_ms: None,
-                    },
-                ));
+                events.push(RealtimeEvent::ProviderError(ProviderError::Provider {
+                    status: 400,
+                    message: message.to_string(),
+                    retry_after_ms: None,
+                }));
             }
             _ => {} // forward-compatible: ignore unknown events
         }
@@ -194,6 +192,8 @@ mod tests {
             &events[0],
             RealtimeEvent::InputTranscript { text, is_final: true, .. } if text == "hello"
         ));
-        assert!(events.iter().any(|e| matches!(e, RealtimeEvent::TurnDone { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RealtimeEvent::TurnDone { .. })));
     }
 }

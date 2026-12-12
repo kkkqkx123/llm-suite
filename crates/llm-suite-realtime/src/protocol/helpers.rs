@@ -33,10 +33,16 @@ pub(crate) fn append_query(url: &str, params: &HashMap<String, String>) -> Strin
     let mut keys: Vec<_> = params.keys().collect();
     keys.sort(); // deterministic order for tests and cache keys
     for (i, key) in keys.iter().enumerate() {
-        out.push(if i == 0 && !url.contains('?') { '?' } else { '&' });
+        out.push(if i == 0 && !url.contains('?') {
+            '?'
+        } else {
+            '&'
+        });
         out.push_str(&percent_encode(key));
         out.push('=');
-        out.push_str(&percent_encode(params.get(*key).map(String::as_str).unwrap_or("")));
+        out.push_str(&percent_encode(
+            params.get(*key).map(String::as_str).unwrap_or(""),
+        ));
     }
     out
 }
@@ -91,8 +97,14 @@ mod tests {
 
     #[test]
     fn scheme_switching() {
-        assert_eq!(ws_endpoint("https://api.test/v1").unwrap(), "wss://api.test/v1");
-        assert_eq!(ws_endpoint("http://localhost:8080").unwrap(), "ws://localhost:8080");
+        assert_eq!(
+            ws_endpoint("https://api.test/v1").unwrap(),
+            "wss://api.test/v1"
+        );
+        assert_eq!(
+            ws_endpoint("http://localhost:8080").unwrap(),
+            "ws://localhost:8080"
+        );
         assert!(ws_endpoint("ftp://x").is_err());
     }
 

@@ -136,11 +136,17 @@ mod tests {
 
     #[test]
     fn endpoint_and_text_framing() {
-        let cfg = RealtimeConfig::new("https://api.elevenlabs.io", "voice-1", RealtimeProtocolKind::ElevenLabs);
+        let cfg = RealtimeConfig::new(
+            "https://api.elevenlabs.io",
+            "voice-1",
+            RealtimeProtocolKind::ElevenLabs,
+        );
         let url = ElevenLabsStreamInput.endpoint(&cfg).unwrap();
         assert!(url.contains("/v1/text-to-speech/voice-1/stream-input"));
         assert!(url.contains("output_format=mp3_44100_128"));
-        let Outbound::Text(text) = ElevenLabsStreamInput::encode_text("") else { panic!("text") };
+        let Outbound::Text(text) = ElevenLabsStreamInput::encode_text("") else {
+            panic!("text")
+        };
         assert_eq!(text, r#"{"text":""}"#);
     }
 
@@ -148,7 +154,11 @@ mod tests {
     fn audio_fragment_and_final() {
         let frame = Inbound::Text(r#"{"audio":"aGVsbG8=","isFinal":true}"#.into());
         let events = ElevenLabsStreamInput.decode(&frame).unwrap();
-        assert!(events.iter().any(|e| matches!(e, RealtimeEvent::OutputAudio { bytes, .. } if bytes.as_ref() == b"hello")));
-        assert!(events.iter().any(|e| matches!(e, RealtimeEvent::TurnDone { .. })));
+        assert!(events.iter().any(
+            |e| matches!(e, RealtimeEvent::OutputAudio { bytes, .. } if bytes.as_ref() == b"hello")
+        ));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, RealtimeEvent::TurnDone { .. })));
     }
 }

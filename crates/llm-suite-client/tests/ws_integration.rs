@@ -18,9 +18,7 @@ use llm_suite_client::ws::lane::LaneLimit;
 use llm_suite_client::ws::stream::WsMessageStream;
 use llm_suite_codec::error::LlmError;
 use llm_suite_codec::{LlmCodec, OpenaiResponseCodec};
-use llm_suite_types::llm::{
-    LlmProfile, LlmRequest, MessageStreamEvent, WsConversation,
-};
+use llm_suite_types::llm::{LlmProfile, LlmRequest, MessageStreamEvent, WsConversation};
 use llm_suite_types::message::{Message, MessageContentValue, MessageRole};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -60,11 +58,7 @@ impl Scripted {
 async fn spawn_server(
     script: Scripted,
     connections: usize,
-) -> (
-    u16,
-    oneshot::Receiver<String>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> (u16, oneshot::Receiver<String>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let (tx, rx) = oneshot::channel();
@@ -209,10 +203,7 @@ fn profile() -> LlmProfile {
 
 /// Open a connection, reserve a lane, send one create and wrap the lane in a
 /// stream — the exact sequence `LlmClientImpl` performs.
-async fn open_turn(
-    port: u16,
-    stream_id: Option<&str>,
-) -> (Arc<WsConnection>, WsMessageStream) {
+async fn open_turn(port: u16, stream_id: Option<&str>) -> (Arc<WsConnection>, WsMessageStream) {
     let connection = WsConnection::connect(&connect_config(port), codec())
         .await
         .expect("connect");
@@ -465,7 +456,8 @@ async fn a_busy_lane_refuses_a_second_turn() {
     let (port, _first_request, _server) = spawn_server(
         Scripted {
             frames: vec![
-                r#"{"type":"response.created","response":{"id":"resp_slow","model":"m"}}"#.to_string(),
+                r#"{"type":"response.created","response":{"id":"resp_slow","model":"m"}}"#
+                    .to_string(),
             ],
             close_immediately: false,
             hold_ms: 300,
@@ -541,10 +533,9 @@ async fn the_handshake_carries_the_profile_headers_and_rejects_the_reserved_ones
 
     let mut config = connect_config(port);
     // A reserved header must be dropped instead of duplicating the upgrade.
-    config.headers.push((
-        "Sec-WebSocket-Key".to_string(),
-        "not-a-key".to_string(),
-    ));
+    config
+        .headers
+        .push(("Sec-WebSocket-Key".to_string(), "not-a-key".to_string()));
     config
         .headers
         .push(("Upgrade".to_string(), "h2c".to_string()));

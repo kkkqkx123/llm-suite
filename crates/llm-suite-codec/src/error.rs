@@ -110,7 +110,10 @@ impl LlmError {
     /// 1008 (policy violation), 1009 (too big) and 1010 (mandatory extension)
     /// describe a condition a reconnect would hit again.
     fn ws_close_code_is_retryable(code: Option<u16>) -> bool {
-        matches!(code, Some(1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1015) | None)
+        matches!(
+            code,
+            Some(1001 | 1005 | 1006 | 1011 | 1012 | 1013 | 1015) | None
+        )
     }
 
     pub fn is_retryable(&self) -> bool {

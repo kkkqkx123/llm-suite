@@ -83,15 +83,15 @@ impl AudioAssembler {
     fn into_blocks(self) -> Vec<MessageContent> {
         self.items
             .into_iter()
-            .map(|(_, _, data, format, transcript)| {
-                MessageContent::OutputAudio {
+            .map(
+                |(_, _, data, format, transcript)| MessageContent::OutputAudio {
                     audio: OutputAudioContent {
                         data,
                         format,
                         transcript,
                     },
-                }
-            })
+                },
+            )
             .collect()
     }
 }
@@ -318,8 +318,11 @@ mod tests {
         }
         // With assembly off the accumulator retains nothing: the final message
         // carries no audio block.
-        match acc.push(MessageStreamEvent::End(llm_suite_types::llm::MessageStreamEnd {})) {
-            Accumulated::Finalized(MessageStreamEvent::FinalMessage(f)) => match &f.message.content {
+        match acc.push(MessageStreamEvent::End(
+            llm_suite_types::llm::MessageStreamEnd {},
+        )) {
+            Accumulated::Finalized(MessageStreamEvent::FinalMessage(f)) => match &f.message.content
+            {
                 MessageContentValue::Text(t) => assert!(t.is_empty()),
                 other => panic!("expected empty text content, got {other:?}"),
             },
@@ -335,8 +338,11 @@ mod tests {
             a.transcript = Some("abc".to_string());
             let _ = acc.push(MessageStreamEvent::Audio(a));
         }
-        match acc.push(MessageStreamEvent::End(llm_suite_types::llm::MessageStreamEnd {})) {
-            Accumulated::Finalized(MessageStreamEvent::FinalMessage(f)) => match &f.message.content {
+        match acc.push(MessageStreamEvent::End(
+            llm_suite_types::llm::MessageStreamEnd {},
+        )) {
+            Accumulated::Finalized(MessageStreamEvent::FinalMessage(f)) => match &f.message.content
+            {
                 MessageContentValue::Rich(blocks) => {
                     let assembled = blocks
                         .iter()

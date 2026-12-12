@@ -42,7 +42,10 @@ pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde
 /// `stream_id` / `previous_response_id` / `store` / `generate` (WebSocket
 /// only). `POST /responses` rejects unknown fields, so leaking one transport's
 /// flags into the other's body is a hard failure, not a cosmetic one.
-pub fn build_common_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde_json::Value> {
+pub fn build_common_body(
+    request: &LlmRequest,
+    profile: &LlmProfile,
+) -> LlmResult<serde_json::Value> {
     let use_text_mode = super::super::shared::is_text_mode(request);
     let (instructions, history) = split_system_and_history(request)?;
 

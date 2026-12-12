@@ -31,12 +31,12 @@ pub fn from_socket(error: SocketError) -> RealtimeError {
             ),
             None => format!("realtime websocket closed code=none reason={}", info.reason),
         }),
-        SocketError::Backpressure { queue } => ProviderError::Transport(format!(
-            "realtime websocket {queue} queue is full"
-        )),
-        SocketError::FrameTooLarge { size, max } => ProviderError::Transport(format!(
-            "realtime frame too large ({size} > {max} bytes)"
-        )),
+        SocketError::Backpressure { queue } => {
+            ProviderError::Transport(format!("realtime websocket {queue} queue is full"))
+        }
+        SocketError::FrameTooLarge { size, max } => {
+            ProviderError::Transport(format!("realtime frame too large ({size} > {max} bytes)"))
+        }
         SocketError::Io(message) => ProviderError::Transport(message),
         SocketError::Timeout { phase, ms } => {
             tracing::debug!(phase, ms, "realtime socket phase timed out");

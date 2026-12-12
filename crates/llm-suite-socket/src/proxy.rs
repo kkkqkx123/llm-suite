@@ -39,9 +39,9 @@ impl ProxyRoute {
     /// Errors never quote the URL: only the scheme is safe to render.
     pub fn parse(url: &str) -> Result<Self, SocketError> {
         let trimmed = url.trim();
-        let (scheme, rest) = trimmed.split_once("://").ok_or_else(|| {
-            SocketError::Proxy("proxy URL could not be parsed".to_string())
-        })?;
+        let (scheme, rest) = trimmed
+            .split_once("://")
+            .ok_or_else(|| SocketError::Proxy("proxy URL could not be parsed".to_string()))?;
         let scheme = scheme.to_ascii_lowercase();
         if !SUPPORTED_SCHEMES.contains(&scheme.as_str()) {
             return Err(SocketError::Proxy(format!(
@@ -195,7 +195,11 @@ fn in_network(ip: IpAddr, network: IpAddr, prefix: u8) -> bool {
             if prefix > 32 {
                 return false;
             }
-            let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
             (u32::from(ip) & mask) == (u32::from(net) & mask)
         }
         (IpAddr::V6(ip), IpAddr::V6(net)) => {
@@ -268,12 +272,14 @@ pub async fn connect_tcp(
     };
 
     let result = match connect_timeout {
-        Some(timeout) => tokio::time::timeout(timeout, connect)
-            .await
-            .map_err(|_| SocketError::Timeout {
-                phase: "connect",
-                ms: timeout.as_millis() as u64,
-            })?,
+        Some(timeout) => {
+            tokio::time::timeout(timeout, connect)
+                .await
+                .map_err(|_| SocketError::Timeout {
+                    phase: "connect",
+                    ms: timeout.as_millis() as u64,
+                })?
+        }
         None => connect.await,
     };
 
@@ -288,9 +294,8 @@ async fn http_connect(
     port: u16,
 ) -> io::Result<TcpStream> {
     let target = format_authority(host, port);
-    let mut request = format!(
-        "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: Keep-Alive\r\n"
-    );
+    let mut request =
+        format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nProxy-Connection: Keep-Alive\r\n");
     if let Some((user, pass)) = route.credentials.as_ref() {
         let token = base64_encode(format!("{user}:{pass}").as_bytes());
         request.push_str(&format!("Proxy-Authorization: Basic {token}\r\n"));
@@ -340,8 +345,7 @@ async fn http_connect(
 /// Minimal standard-alphabet base64 (proxy auth only). Avoids a dependency
 /// in this crate for one 40-byte helper.
 fn base64_encode(input: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;

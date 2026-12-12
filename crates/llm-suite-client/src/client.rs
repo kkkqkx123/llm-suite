@@ -304,7 +304,10 @@ impl LlmClientImpl {
         // only reachable through an explicit, pre-send fallback.
         #[cfg(feature = "ws")]
         if let Some(connector) = self.ws.as_ref() {
-            match self.ws_stream_inner(connector, request, cancel.clone()).await {
+            match self
+                .ws_stream_inner(connector, request, cancel.clone())
+                .await
+            {
                 Ok(stream) => return Ok(stream),
                 Err(error) => {
                     // Fallback is only safe before anything reached the

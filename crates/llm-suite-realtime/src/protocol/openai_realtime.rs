@@ -251,14 +251,18 @@ mod tests {
         assert!(url.starts_with("wss://api.openai.com/v1/realtime?"));
         assert!(url.contains("model=gpt-4o-realtime-preview"));
         let headers = OpenAiRealtime.headers(&cfg());
-        assert!(headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer sk-test"));
+        assert!(headers
+            .iter()
+            .any(|(k, v)| k == "Authorization" && v == "Bearer sk-test"));
         assert!(headers.iter().any(|(k, _)| k == "OpenAI-Beta"));
     }
 
     #[test]
     fn initial_update_respects_turn_detection() {
         let frames = OpenAiRealtime.initial_frames(&cfg()).unwrap();
-        let Outbound::Text(text) = &frames[0] else { panic!("expected text") };
+        let Outbound::Text(text) = &frames[0] else {
+            panic!("expected text")
+        };
         let json: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(json["type"], "session.update");
         assert_eq!(json["session"]["turn_detection"]["type"], "server_vad");
@@ -267,7 +271,8 @@ mod tests {
     #[test]
     fn audio_delta_decodes_to_output_audio() {
         let frame = Inbound::Text(
-            r#"{"type":"response.output_audio.delta","delta":"aGVsbG8=","response_id":"r1"}"#.into(),
+            r#"{"type":"response.output_audio.delta","delta":"aGVsbG8=","response_id":"r1"}"#
+                .into(),
         );
         let events = OpenAiRealtime.decode(&frame).unwrap();
         assert!(matches!(

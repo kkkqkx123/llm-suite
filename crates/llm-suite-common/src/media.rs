@@ -251,9 +251,7 @@ pub struct StreamingRawAudio {
 impl StreamingRawAudio {
     /// Prepare a raw streaming upload, sniffing the container first. Returns
     /// `None` when the input is not a large local path.
-    pub async fn new(
-        input: &AudioInput,
-    ) -> Result<Option<Self>, AudioIoError> {
+    pub async fn new(input: &AudioInput) -> Result<Option<Self>, AudioIoError> {
         if !StreamingMultipart::should_stream(input)? {
             return Ok(None);
         }
@@ -397,7 +395,9 @@ impl StreamingMultipart {
         let file_stream = ReaderStream::new(self.file);
         let stream = futures::stream::once(async move { Ok::<_, std::io::Error>(preamble) })
             .chain(file_stream)
-            .chain(futures::stream::once(async move { Ok::<_, std::io::Error>(epilogue) }));
+            .chain(futures::stream::once(async move {
+                Ok::<_, std::io::Error>(epilogue)
+            }));
         reqwest::Body::wrap_stream(stream)
     }
 
@@ -555,14 +555,10 @@ mod tests {
         let expected = build_multipart("bound", &parts);
 
         // The streaming path ignores parts[0].body and reads the file instead.
-        let streaming = StreamingMultipart::new(
-            "bound",
-            &parts,
-            path.to_string_lossy(),
-            AudioFormat::Wav,
-        )
-        .await
-        .expect("prepare streaming");
+        let streaming =
+            StreamingMultipart::new("bound", &parts, path.to_string_lossy(), AudioFormat::Wav)
+                .await
+                .expect("prepare streaming");
         let mut wire = streaming.preamble.clone();
         wire.extend_from_slice(&file_bytes);
         wire.extend_from_slice(&streaming.epilogue);
@@ -576,14 +572,15 @@ mod tests {
     async fn streaming_multipart_rejects_a_mislabelled_file_before_sending() {
         // ID3 is an MP3 magic header; declaring WAV must fail at sniff time.
         let path = temp_audio("mislabelled.wav", b"ID3\x04\x00\x00");
-        let parts = vec![MultipartPart::file("file", "mislabelled.wav", "audio/wav", Vec::new())];
-        let result = StreamingMultipart::new(
-            "bound",
-            &parts,
-            path.to_string_lossy(),
-            AudioFormat::Wav,
-        )
-        .await;
+        let parts = vec![MultipartPart::file(
+            "file",
+            "mislabelled.wav",
+            "audio/wav",
+            Vec::new(),
+        )];
+        let result =
+            StreamingMultipart::new("bound", &parts, path.to_string_lossy(), AudioFormat::Wav)
+                .await;
         assert!(matches!(
             result,
             Err(AudioIoError::FormatMismatch {
@@ -598,7 +595,10 @@ mod tests {
         let path = temp_audio("small.wav", b"RIFF");
         let small = AudioInput::path(path.to_string_lossy(), AudioFormat::Wav);
         assert!(!StreamingMultipart::should_stream(&small).expect("small file"));
-        let inline = AudioInput::bytes(vec![0u8; (STREAMING_THRESHOLD + 1) as usize], AudioFormat::Pcm);
+        let inline = AudioInput::bytes(
+            vec![0u8; (STREAMING_THRESHOLD + 1) as usize],
+            AudioFormat::Pcm,
+        );
         assert!(!StreamingMultipart::should_stream(&inline).expect("inline bytes"));
     }
 
