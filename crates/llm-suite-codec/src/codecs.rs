@@ -10,7 +10,8 @@ pub mod gemini_native;
 pub mod helpers;
 pub mod openai_chat;
 pub mod openai_response;
-pub(crate) mod shared;
+// Public so the facade can re-export the shared URL and auth primitives.
+pub mod shared;
 
 pub use anthropic::AnthropicCodec;
 pub use gemini_native::GeminiNativeCodec;
