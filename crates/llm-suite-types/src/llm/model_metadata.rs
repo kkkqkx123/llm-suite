@@ -131,6 +131,25 @@ impl ModelMetadata {
         self.input_modalities.contains(&InputModality::Audio)
     }
 
+    /// The thinking-level constraint this entry imposes on a profile
+    /// using the model. An entry that declares levels constrains support
+    /// to exactly those levels; an entry without reasoning and without
+    /// a level list constrains support to thinking-off only; a reasoning
+    /// entry without a level list leaves the constraint open (`None`),
+    /// leaving the codec wire capability — or a deployer declaration —
+    /// to govern.
+    pub fn thinking_constraint(&self) -> Option<Vec<super::generation::ThinkingLevel>> {
+        if self.thinking_levels.is_empty() {
+            if self.reasoning {
+                None
+            } else {
+                Some(vec![super::generation::ThinkingLevel::None])
+            }
+        } else {
+            Some(self.thinking_levels.clone())
+        }
+    }
+
     /// Whether the model produces audio rather than only consuming it.
     pub fn is_audio_model(&self) -> bool {
         matches!(
@@ -184,6 +203,26 @@ mod tests {
         meta.model_type = ModelType::Chat;
         assert!(!meta.is_audio_model());
         assert!(meta.supports_audio(), "a chat entry can still take audio");
+    }
+
+    #[test]
+    fn thinking_constraint_follows_levels_and_reasoning() {
+        use super::super::generation::ThinkingLevel;
+        let mut meta: ModelMetadata = serde_json::from_value(serde_json::json!({
+            "id": "m", "provider_id": "p", "reasoning": false
+        }))
+        .expect("metadata parses");
+        // No reasoning, no declared levels: thinking-off only.
+        assert_eq!(meta.thinking_constraint(), Some(vec![ThinkingLevel::None]));
+        // Reasoning without a level list: constraint stays open.
+        meta.reasoning = true;
+        assert_eq!(meta.thinking_constraint(), None);
+        // A declared list constrains support to exactly that list.
+        meta.thinking_levels = vec![ThinkingLevel::Low, ThinkingLevel::High];
+        assert_eq!(
+            meta.thinking_constraint(),
+            Some(vec![ThinkingLevel::Low, ThinkingLevel::High])
+        );
     }
 
     #[test]

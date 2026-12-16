@@ -223,6 +223,24 @@ pub fn resolve_supported_thinking_levels(
     }
 }
 
+/// Effective supported thinking levels for a whole profile: the
+/// profile's own deployer declaration (when present) or the matched
+/// catalog entry's constraint (when present), intersected with the
+/// codec wire capability for the profile's format. This is the single
+/// stamping rule every registration and read-enrichment path applies;
+/// the paths differ only in how they obtain the catalog entry.
+pub fn effective_thinking_support(
+    profile: &super::LlmProfile,
+    catalog_entry: Option<&super::ModelMetadata>,
+) -> Vec<ThinkingLevel> {
+    let thinking = profile
+        .generation
+        .as_ref()
+        .and_then(|generation| generation.thinking.as_ref());
+    let catalog_levels = catalog_entry.and_then(|entry| entry.thinking_constraint());
+    resolve_supported_thinking_levels(&profile.format, thinking, catalog_levels.as_deref())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolChoiceMode {
@@ -667,6 +685,51 @@ mod tests {
             Some(&empty_catalog),
         );
         assert_eq!(none_only, vec![ThinkingLevel::None]);
+    }
+
+    #[test]
+    fn effective_thinking_support_combines_declaration_catalog_and_wire() {
+        use super::super::{LlmProfile, ModelMetadata};
+        let profile = |generation: serde_json::Value| -> LlmProfile {
+            serde_json::from_value(serde_json::json!({
+                "id": "p1", "name": "p1", "format": "OPENAI_CHAT",
+                "model": "m", "generation": generation
+            }))
+            .expect("profile parses")
+        };
+        let meta = |value: serde_json::Value| -> ModelMetadata {
+            serde_json::from_value(value).expect("metadata parses")
+        };
+        let cataloged = meta(serde_json::json!({
+            "id": "m", "provider_id": "p", "reasoning": true,
+            "thinking_levels": ["low", "high"]
+        }));
+        let plain = meta(serde_json::json!({
+            "id": "m", "provider_id": "p", "reasoning": false
+        }));
+        // Catalog constraint applies when the profile declares nothing.
+        assert_eq!(
+            effective_thinking_support(&profile(serde_json::Value::Null), Some(&cataloged)),
+            vec![ThinkingLevel::Low, ThinkingLevel::High]
+        );
+        // A deployer declaration replaces the catalog constraint.
+        let declared = profile(serde_json::json!({
+            "thinking": {"levels": ["high"]}
+        }));
+        assert_eq!(
+            effective_thinking_support(&declared, Some(&cataloged)),
+            vec![ThinkingLevel::High]
+        );
+        // A matched non-reasoning entry restricts support to off.
+        assert_eq!(
+            effective_thinking_support(&profile(serde_json::Value::Null), Some(&plain)),
+            vec![ThinkingLevel::None]
+        );
+        // No catalog entry: only the wire capability governs.
+        assert_eq!(
+            effective_thinking_support(&profile(serde_json::Value::Null), None),
+            canonical_thinking_levels()
+        );
     }
 
     #[test]

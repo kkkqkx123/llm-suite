@@ -7,7 +7,7 @@
 //! from its own pricing table or discovery results, so this crate never
 //! carries concrete provider or model data.
 
-use llm_suite_types::llm::generation::{resolve_supported_thinking_levels, ThinkingLevel};
+use llm_suite_types::llm::generation::effective_thinking_support;
 use llm_suite_types::llm::{LlmProfile, ModelMetadata};
 
 /// Fill profile gaps from a model catalog slice.
@@ -46,25 +46,11 @@ pub fn apply_catalog_metadata(mut profile: LlmProfile, catalog: &[ModelMetadata]
             }
         }
     }
-    // Effective thinking support: a matched entry that declares no
-    // reasoning restricts support to thinking-off; an unmatched entry or
-    // a reasoning entry without a level list leaves the constraint open
-    // (the deployer declaration, when present, still applies).
-    let catalog_levels: Option<Vec<ThinkingLevel>> = entry.and_then(|entry| {
-        if entry.thinking_levels.is_empty() && !entry.reasoning {
-            Some(vec![ThinkingLevel::None])
-        } else if entry.thinking_levels.is_empty() {
-            None
-        } else {
-            Some(entry.thinking_levels.clone())
-        }
-    });
-    let thinking = profile
-        .generation
-        .as_ref()
-        .and_then(|gen| gen.thinking.as_ref());
-    profile.supported_thinking_levels =
-        resolve_supported_thinking_levels(&profile.format, thinking, catalog_levels.as_deref());
+    // Effective thinking support is always recomputed (never
+    // fill-only-if-missing) through the shared type-layer rule: the
+    // deployer declaration or the matched entry's constraint,
+    // intersected with the codec wire capability.
+    profile.supported_thinking_levels = effective_thinking_support(&profile, entry);
     profile
 }
 
