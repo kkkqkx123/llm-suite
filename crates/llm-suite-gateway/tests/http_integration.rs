@@ -24,6 +24,7 @@ fn http_profile(id: &str, base_url: &str, max_retries: u32) -> LlmProfile {
         format: LlmFormat::OpenaiChat,
         provider_id: None,
         model: "mock-model".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("test-key".to_string()),
         base_url: Some(base_url.to_string()),
         parameters: None,

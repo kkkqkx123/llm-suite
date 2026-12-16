@@ -32,6 +32,7 @@ fn profile(format: LlmFormat, model: &str) -> LlmProfile {
         format,
         provider_id: None,
         model: model.to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
         parameters: None,

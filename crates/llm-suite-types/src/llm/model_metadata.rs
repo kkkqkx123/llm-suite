@@ -107,6 +107,10 @@ pub struct ModelMetadata {
     pub input_modalities: Vec<InputModality>,
     #[serde(default)]
     pub reasoning: bool,
+    /// Per-model thinking levels declared by the catalog source (e.g. the
+    /// LiteLLM effort list). Empty means the source declares none; hosts
+    /// intersect this with the codec wire capability when deriving a
+    /// profile's effective support set.
     #[serde(default)]
     pub thinking_levels: Vec<super::generation::ThinkingLevel>,
     /// Always `None` from catalog resolvers: token cost travels the

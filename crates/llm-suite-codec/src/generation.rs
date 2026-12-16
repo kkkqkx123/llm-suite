@@ -36,6 +36,27 @@ pub fn resolve_generation(
         }
     }
     validate::validate_generation(&resolved, &profile.format)?;
+    // Authoritative support check: when the host enriched the profile
+    // with its effective thinking levels, a requested level outside that
+    // set fails here with the supported list instead of surfacing as a
+    // provider rejection mid-flight. The check reads the profile field
+    // only — a request-carried declaration cannot widen support.
+    if !profile.supported_thinking_levels.is_empty() {
+        if let Some(level) = resolved.thinking_level() {
+            if !profile.supported_thinking_levels.contains(&level) {
+                let supported = profile
+                    .supported_thinking_levels
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(crate::error::LlmError::ConfigError(format!(
+                    "thinking level '{level}' is not supported by profile '{}'; supported: {supported}",
+                    profile.id
+                )));
+            }
+        }
+    }
     Ok(resolved)
 }
 
@@ -60,6 +81,7 @@ mod tests {
             format,
             provider_id: None,
             model: "test-model".to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
             parameters,
@@ -518,6 +540,43 @@ mod tests {
             body["reasoning_effort"],
             serde_json::json!("reasoning-high-plus")
         );
+    }
+
+    #[test]
+    fn enriched_profile_rejects_level_outside_effective_support() {
+        let mut profile = profile_with(LlmFormat::OpenaiChat, None, None);
+        profile.supported_thinking_levels = vec![ThinkingLevel::None, ThinkingLevel::Low];
+        let request = request_with(
+            Some(LlmGenerationParams {
+                thinking: Some(LlmThinkingConfig {
+                    level: Some(ThinkingLevel::High),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            None,
+        );
+        let error = resolve_generation(&profile, &request).expect_err("high is outside support");
+        assert!(
+            error.to_string().contains("not supported by profile 'p1'"),
+            "{error}"
+        );
+        // A request-level declaration cannot widen the profile support.
+        let widening = request_with(
+            Some(LlmGenerationParams {
+                thinking: Some(LlmThinkingConfig {
+                    level: Some(ThinkingLevel::High),
+                    levels: Some(vec![ThinkingLevel::High]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            None,
+        );
+        assert!(resolve_generation(&profile, &widening).is_err());
+        // Unenriched profiles (empty list) keep the pre-existing behavior.
+        let unenriched = profile_with(LlmFormat::OpenaiChat, None, None);
+        assert!(resolve_generation(&unenriched, &request).is_ok());
     }
 
     #[test]

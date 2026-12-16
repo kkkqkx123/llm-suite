@@ -1,5 +1,6 @@
 use dashmap::DashMap;
 use llm_suite_codec::error::{LlmError, LlmResult};
+use llm_suite_types::llm::generation::wire_supported_thinking_levels;
 use llm_suite_types::llm::LlmProfile;
 use std::sync::{Arc, Mutex};
 
@@ -145,6 +146,34 @@ fn validate_generation_params(
     profile_id: &str,
 ) -> LlmResult<()> {
     if let Some(ref thinking) = gen.thinking {
+        if let Some(ref levels) = thinking.levels {
+            // Deployer declaration of support: it replaces the catalog
+            // constraint at enrichment, but it must be a honest subset of
+            // what the codec can emit. A declared level outside the wire
+            // set (no builtin member and no value_map spelling) is a
+            // configuration error, never a silent drop at call time.
+            if levels.is_empty() {
+                return Err(LlmError::ConfigError(format!(
+                    "Profile '{profile_id}': thinking levels declaration must not be empty; omit it to use catalog derivation"
+                )));
+            }
+            for (index, level) in levels.iter().enumerate() {
+                if levels[..index].contains(level) {
+                    return Err(LlmError::ConfigError(format!(
+                        "Profile '{profile_id}': thinking levels declaration contains duplicate '{level}'"
+                    )));
+                }
+            }
+            let wire = wire_supported_thinking_levels(format, Some(thinking));
+            for level in levels {
+                if !wire.contains(level) {
+                    return Err(LlmError::ConfigError(format!(
+                        "Profile '{profile_id}': declared thinking level '{level}' cannot be emitted for format {}; define a value_map spelling for it or remove the declaration",
+                        format.as_str()
+                    )));
+                }
+            }
+        }
         if let Some(ref value_map) = thinking.value_map {
             for key in value_map.keys() {
                 if !llm_suite_types::llm::generation::ThinkingLevel::is_canonical_name(key) {
@@ -210,6 +239,7 @@ mod tests {
             format: LlmFormat::OpenaiChat,
             provider_id: None,
             model: "gpt-4o".to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
             parameters: None,
@@ -385,6 +415,60 @@ mod tests {
             ..Default::default()
         });
         assert!(validate_profile(&profile).is_ok());
+    }
+
+    #[test]
+    fn declared_thinking_levels_must_be_honest_wire_subset() {
+        use llm_suite_types::llm::generation::{
+            LlmGenerationParams, LlmThinkingConfig, ThinkingLevel,
+        };
+        use std::collections::HashMap;
+
+        let declared =
+            |levels: Vec<ThinkingLevel>,
+             mut value_map: Option<HashMap<String, Option<serde_json::Value>>>| {
+                let mut profile = valid_profile();
+                profile.generation = Some(LlmGenerationParams {
+                    thinking: Some(LlmThinkingConfig {
+                        levels: Some(levels),
+                        value_map: value_map.take(),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+                profile
+            };
+
+        // Empty declaration is a configuration error, not a silent no-op.
+        assert!(validate_profile(&declared(vec![], None)).is_err());
+        // Duplicates are rejected.
+        assert!(validate_profile(&declared(
+            vec![ThinkingLevel::High, ThinkingLevel::High],
+            None
+        ))
+        .is_err());
+        // Gemini has no xhigh wire member: declaring it without a
+        // value_map spelling cannot be emitted and is rejected.
+        let mut gemini = declared(vec![ThinkingLevel::Xhigh], None);
+        gemini.format = LlmFormat::GeminiNative;
+        assert!(validate_profile(&gemini).is_err());
+        // A value_map spelling makes the same declaration honest.
+        let mut spelled = HashMap::new();
+        spelled.insert("xhigh".to_string(), Some(serde_json::json!("extra-high")));
+        let mut gemini_spelled = declared(vec![ThinkingLevel::Xhigh], Some(spelled));
+        gemini_spelled.format = LlmFormat::GeminiNative;
+        assert!(validate_profile(&gemini_spelled).is_ok());
+        // Declaring a level the value_map marks unsupported contradicts
+        // itself and is rejected.
+        let mut nulled = HashMap::new();
+        nulled.insert("high".to_string(), None);
+        assert!(validate_profile(&declared(vec![ThinkingLevel::High], Some(nulled))).is_err());
+        // A plain honest subset validates.
+        assert!(validate_profile(&declared(
+            vec![ThinkingLevel::Low, ThinkingLevel::High],
+            None
+        ))
+        .is_ok());
     }
 
     #[test]

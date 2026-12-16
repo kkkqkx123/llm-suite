@@ -35,6 +35,7 @@ pub(crate) fn profile() -> LlmProfile {
         format: llm_suite_types::llm::LlmFormat::OpenaiChat,
         provider_id: None,
         model: "gpt-4o".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
         parameters: None,

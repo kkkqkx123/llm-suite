@@ -89,6 +89,7 @@ mod tests {
             format: LlmFormat::OpenaiChat,
             provider_id: None,
             model: "whisper-1".to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: Some("sk-test".to_string()),
             base_url: Some("https://api.openai.com/v1".to_string()),
             parameters: None,

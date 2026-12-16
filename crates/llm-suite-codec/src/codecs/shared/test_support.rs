@@ -12,6 +12,7 @@ pub fn profile_with(auth_type: Option<&str>) -> LlmProfile {
         format: LlmFormat::Anthropic,
         provider_id: None,
         model: "claude-3-5-sonnet".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
         parameters: None,

@@ -11,6 +11,7 @@ pub fn count_profile() -> LlmProfile {
         format: LlmFormat::OpenaiResponse,
         provider_id: None,
         model: "gpt-4o".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
         parameters: None,

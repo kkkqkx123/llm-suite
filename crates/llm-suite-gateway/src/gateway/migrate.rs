@@ -76,6 +76,7 @@ mod tests {
             format: LlmFormat::OpenaiChat,
             provider_id: None,
             model: model.to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
             parameters: None,

@@ -11,6 +11,7 @@ pub fn profile() -> LlmProfile {
         format: LlmFormat::GeminiNative,
         provider_id: None,
         model: "gemini-1.5-pro".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
         parameters: None,

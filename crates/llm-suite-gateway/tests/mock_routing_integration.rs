@@ -25,6 +25,7 @@ fn profile_with_retries(id: &str, max_retries: Option<u32>) -> LlmProfile {
         format: LlmFormat::OpenaiChat,
         provider_id: None,
         model: "mock-model".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: None,
         base_url: None,
         parameters: None,

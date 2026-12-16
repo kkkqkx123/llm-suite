@@ -300,6 +300,7 @@ mod tests {
             format: llm_suite_types::llm::LlmFormat::OpenaiResponse,
             provider_id: None,
             model: "gpt-5.6".to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
             parameters: None,

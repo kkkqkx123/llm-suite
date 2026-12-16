@@ -7,16 +7,24 @@
 //! from its own pricing table or discovery results, so this crate never
 //! carries concrete provider or model data.
 
+use llm_suite_types::llm::generation::{resolve_supported_thinking_levels, ThinkingLevel};
 use llm_suite_types::llm::{LlmProfile, ModelMetadata};
 
 /// Fill profile gaps from a model catalog slice.
 ///
-/// Only fills `context_window_size` and `max_output_tokens` when the profile
+/// Fills `context_window_size` and `max_output_tokens` only when the profile
 /// leaves them empty and an entry matches `profile.model` exactly (optionally
 /// scoped by `profile.provider_id`). Never overwrites explicit config.
 /// `format` is never auto-filled here: silently switching the wire format
 /// would change codec, auth headers and endpoint semantics, so a mismatch
 /// is reported by the caller instead.
+///
+/// Thinking support is the exception to fill-only-if-missing: the effective
+/// list is always recomputed from the matched entry. A profile carrying a
+/// deployer declaration (`generation.thinking.levels`) keeps that
+/// declaration as the constraint; the stored result is the intersection
+/// with what the codec can emit, so stored JSON can never masquerade as
+/// computed support.
 ///
 /// The provider scoping assumes both sides share one namespace. Entries
 /// derived from the LiteLLM table carry upstream namespaces (`openai`,
@@ -25,10 +33,8 @@ use llm_suite_types::llm::{LlmProfile, ModelMetadata};
 /// as through the catalog metadata lookup) and then fill from it directly
 /// instead of routing a single pre-selected entry through this matcher.
 pub fn apply_catalog_metadata(mut profile: LlmProfile, catalog: &[ModelMetadata]) -> LlmProfile {
-    if profile.context_window_size.is_some() && profile.max_output_tokens.is_some() {
-        return profile;
-    }
-    if let Some(entry) = catalog_entry_for_profile(&profile, catalog) {
+    let entry = catalog_entry_for_profile(&profile, catalog);
+    if let Some(entry) = entry {
         if profile.context_window_size.is_none() {
             if let Some(window) = entry.context_window {
                 profile.context_window_size = Some(window);
@@ -40,6 +46,25 @@ pub fn apply_catalog_metadata(mut profile: LlmProfile, catalog: &[ModelMetadata]
             }
         }
     }
+    // Effective thinking support: a matched entry that declares no
+    // reasoning restricts support to thinking-off; an unmatched entry or
+    // a reasoning entry without a level list leaves the constraint open
+    // (the deployer declaration, when present, still applies).
+    let catalog_levels: Option<Vec<ThinkingLevel>> = entry.and_then(|entry| {
+        if entry.thinking_levels.is_empty() && !entry.reasoning {
+            Some(vec![ThinkingLevel::None])
+        } else if entry.thinking_levels.is_empty() {
+            None
+        } else {
+            Some(entry.thinking_levels.clone())
+        }
+    });
+    let thinking = profile
+        .generation
+        .as_ref()
+        .and_then(|gen| gen.thinking.as_ref());
+    profile.supported_thinking_levels =
+        resolve_supported_thinking_levels(&profile.format, thinking, catalog_levels.as_deref());
     profile
 }
 
@@ -71,6 +96,7 @@ mod tests {
             format: LlmFormat::OpenaiChat,
             provider_id: provider_id.map(str::to_string),
             model: model.to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
             parameters: None,
@@ -130,6 +156,28 @@ mod tests {
 
         let untouched = apply_catalog_metadata(test_profile("missing", Some("p1")), &catalog);
         assert_eq!(untouched.context_window_size, None);
+    }
+
+    #[test]
+    fn fill_computes_effective_thinking_support() {
+        use llm_suite_types::llm::generation::ThinkingLevel;
+        // Catalog restriction flows into the profile effective list.
+        let mut entry = test_entry("m1", "p1", Some(128_000));
+        entry.reasoning = true;
+        entry.thinking_levels = vec![ThinkingLevel::Low, ThinkingLevel::High];
+        let filled = apply_catalog_metadata(test_profile("m1", Some("p1")), &[entry]);
+        assert_eq!(
+            filled.supported_thinking_levels,
+            vec![ThinkingLevel::Low, ThinkingLevel::High]
+        );
+        // A matched non-reasoning entry restricts support to thinking-off.
+        let plain = test_entry("m1", "p1", Some(128_000));
+        let filled = apply_catalog_metadata(test_profile("m1", Some("p1")), &[plain]);
+        assert_eq!(filled.supported_thinking_levels, vec![ThinkingLevel::None]);
+        // No matched entry: the stored list reflects the wire capability
+        // only (here the full canonical set for the default test format).
+        let unmatched = apply_catalog_metadata(test_profile("missing", Some("p1")), &[]);
+        assert!(!unmatched.supported_thinking_levels.is_empty());
     }
 
     #[test]

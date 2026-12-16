@@ -270,6 +270,7 @@ mod tests {
             format: llm_suite_types::llm::LlmFormat::OpenaiChat,
             provider_id: None,
             model: "m".to_string(),
+            supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
             parameters: None,

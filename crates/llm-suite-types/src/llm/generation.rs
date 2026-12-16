@@ -136,6 +136,91 @@ pub struct LlmThinkingConfig {
     /// typed generation mapping; profile and request parameters still win.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sampling_by_level: Option<HashMap<String, serde_json::Value>>,
+    /// Deployer-declared supported thinking levels for this profile. When
+    /// present it replaces the model-catalog constraint during effective
+    /// support resolution, but never widens the wire capability: levels
+    /// the codec cannot emit for the format (without a `value_map`
+    /// spelling) fail registration instead of being silently dropped.
+    /// This is profile-owner configuration; a per-request generation
+    /// override cannot carry it into effect (support resolution reads it
+    /// from the profile, never from the merged request).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub levels: Option<Vec<ThinkingLevel>>,
+}
+
+/// Every canonical thinking level in ascending order.
+pub fn canonical_thinking_levels() -> Vec<ThinkingLevel> {
+    vec![
+        ThinkingLevel::None,
+        ThinkingLevel::Minimal,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Xhigh,
+        ThinkingLevel::Max,
+    ]
+}
+
+/// Levels the codec can actually emit for a format under a thinking
+/// config: the canonical set minus levels the `value_map` marks
+/// unsupported (explicit null) and, for Gemini, levels without a wire
+/// member unless the value map supplies one. This is the hard ceiling
+/// every other declaration layer is intersected with.
+pub fn wire_supported_thinking_levels(
+    format: &super::LlmFormat,
+    thinking: Option<&LlmThinkingConfig>,
+) -> Vec<ThinkingLevel> {
+    let value_map = thinking.and_then(|config| config.value_map.as_ref());
+    let mut levels = canonical_thinking_levels();
+    levels.retain(|level| {
+        !matches!(
+            value_map.and_then(|map| map.get(level.as_str())),
+            Some(None)
+        )
+    });
+    if matches!(format, super::LlmFormat::GeminiNative) {
+        for level in [ThinkingLevel::Xhigh, ThinkingLevel::Max] {
+            let spelled = matches!(
+                value_map.and_then(|map| map.get(level.as_str())),
+                Some(Some(_))
+            );
+            if !spelled {
+                levels.retain(|candidate| *candidate != level);
+            }
+        }
+    }
+    levels
+}
+
+/// Effective supported thinking levels for a profile: the wire-capable
+/// set intersected with the governing constraint. A deployer declaration
+/// (`thinking.levels` on the profile) replaces the catalog constraint;
+/// `catalog_levels` is `None` when the catalog has no entry for the
+/// model. A found catalog entry with no reasoning maps to `Some(&[None])`
+/// at the call site. The result is never empty: a fully constrained set
+/// degenerates to thinking-off only.
+pub fn resolve_supported_thinking_levels(
+    format: &super::LlmFormat,
+    thinking: Option<&LlmThinkingConfig>,
+    catalog_levels: Option<&[ThinkingLevel]>,
+) -> Vec<ThinkingLevel> {
+    let wire = wire_supported_thinking_levels(format, thinking);
+    let constraint = thinking
+        .and_then(|config| config.levels.as_ref())
+        .map(|levels| levels.as_slice())
+        .or(catalog_levels);
+    let resolved: Vec<ThinkingLevel> = match constraint {
+        None => wire,
+        Some(list) => wire
+            .into_iter()
+            .filter(|level| list.contains(level))
+            .collect(),
+    };
+    if resolved.is_empty() {
+        vec![ThinkingLevel::None]
+    } else {
+        resolved
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -534,6 +619,54 @@ mod tests {
             serde_json::from_str::<ThinkingLevel>("\"xhigh\"").unwrap(),
             ThinkingLevel::Xhigh
         );
+    }
+
+    #[test]
+    fn wire_supported_respects_value_map_nulls_and_gemini_ceiling() {
+        let mut map = std::collections::HashMap::new();
+        map.insert("medium".to_string(), None);
+        map.insert("max".to_string(), Some(serde_json::json!("MAX")));
+        let thinking = LlmThinkingConfig {
+            value_map: Some(map),
+            ..Default::default()
+        };
+        let gemini =
+            wire_supported_thinking_levels(&super::super::LlmFormat::GeminiNative, Some(&thinking));
+        assert!(!gemini.contains(&ThinkingLevel::Medium));
+        assert!(!gemini.contains(&ThinkingLevel::Xhigh));
+        assert!(gemini.contains(&ThinkingLevel::Max));
+        let openai = wire_supported_thinking_levels(&super::super::LlmFormat::OpenaiChat, None);
+        assert_eq!(openai, canonical_thinking_levels());
+    }
+
+    #[test]
+    fn resolve_supported_declaration_replaces_catalog_constraint() {
+        let thinking = LlmThinkingConfig {
+            levels: Some(vec![ThinkingLevel::Low, ThinkingLevel::High]),
+            ..Default::default()
+        };
+        let catalog = vec![ThinkingLevel::None, ThinkingLevel::Max];
+        let resolved = resolve_supported_thinking_levels(
+            &super::super::LlmFormat::OpenaiChat,
+            Some(&thinking),
+            Some(&catalog),
+        );
+        assert_eq!(resolved, vec![ThinkingLevel::Low, ThinkingLevel::High]);
+        // Without a declaration the catalog constraint applies.
+        let cataloged = resolve_supported_thinking_levels(
+            &super::super::LlmFormat::OpenaiChat,
+            None,
+            Some(&catalog),
+        );
+        assert_eq!(cataloged, catalog);
+        // Intersecting away everything degenerates to thinking-off only.
+        let empty_catalog: Vec<ThinkingLevel> = Vec::new();
+        let none_only = resolve_supported_thinking_levels(
+            &super::super::LlmFormat::OpenaiChat,
+            None,
+            Some(&empty_catalog),
+        );
+        assert_eq!(none_only, vec![ThinkingLevel::None]);
     }
 
     #[test]

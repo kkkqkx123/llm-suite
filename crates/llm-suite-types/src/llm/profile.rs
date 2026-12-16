@@ -141,6 +141,17 @@ pub struct LlmProfile {
     /// `ANTHROPIC_DEFAULT_MAX_TOKENS` when unset).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+    /// Effective thinking levels this profile supports, computed by the
+    /// host at registration/read enrichment (catalog constraint or the
+    /// deployer's `generation.thinking.levels` declaration, intersected
+    /// with the codec wire capability). Empty means unenriched: consumers
+    /// fall back to deriving support from format and generation alone.
+    /// Unlike `context_window_size` this is never filled only-if-missing:
+    /// enrichment always recomputes it, so a value arriving in stored
+    /// profile JSON cannot masquerade as computed support. The gateway
+    /// rejects a requested level outside this list when it is non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_thinking_levels: Vec<super::generation::ThinkingLevel>,
     /// Optional proxy URL (http/https/socks5) applied to the HTTP client.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy: Option<String>,

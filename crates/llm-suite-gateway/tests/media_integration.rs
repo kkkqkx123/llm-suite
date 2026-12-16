@@ -18,6 +18,7 @@ fn media_profile(id: &str, format: LlmFormat, base_url: &str, model: &str) -> Ll
         format,
         provider_id: None,
         model: model.to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("test-key".to_string()),
         base_url: Some(base_url.to_string()),
         parameters: None,

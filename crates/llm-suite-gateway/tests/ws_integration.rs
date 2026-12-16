@@ -28,6 +28,7 @@ fn ws_profile(id: &str, base_url: &str, ws: LlmWsTransport) -> LlmProfile {
         format: LlmFormat::OpenaiResponse,
         provider_id: None,
         model: "gpt-5.6".to_string(),
+        supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: Some(base_url.to_string()),
         parameters: None,
