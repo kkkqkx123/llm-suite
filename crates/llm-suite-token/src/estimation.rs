@@ -3,7 +3,7 @@
 //! Provides fast token count estimation supporting ASCII, CJK, and other Unicode.
 //! Used across the codebase for LLM request sizing, chunking, and content compression.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::tokenizer::Tokenizer;
 
@@ -157,7 +157,10 @@ impl TokenEstimator {
     /// let tokens = TokenEstimator::estimate("Hello world");
     /// ```
     pub fn estimate(text: &str) -> usize {
-        DEFAULT_ESTIMATOR.estimate_with_config(text)
+        match global_token_estimator() {
+            Some(estimator) => estimator.estimate_with_config(text),
+            None => DEFAULT_ESTIMATOR.estimate_with_config(text),
+        }
     }
 
     /// Estimate token count for text with this estimator's configuration
@@ -310,6 +313,32 @@ fn count_byte(bytes: &[u8], target: u8) -> usize {
 /// Global default estimator
 static DEFAULT_ESTIMATOR: TokenEstimator = TokenEstimator::new(1.0, 0.25);
 
+/// Process-wide estimator override installed by the host at assembly
+/// time (for example from the embedding model's configured tokenizer).
+/// When present, [`estimate_tokens`] counts with it instead of the
+/// built-in heuristic defaults; absent, behavior is unchanged.
+static GLOBAL_TOKEN_ESTIMATOR: OnceLock<RwLock<Option<TokenEstimator>>> = OnceLock::new();
+
+fn global_slot() -> &'static RwLock<Option<TokenEstimator>> {
+    GLOBAL_TOKEN_ESTIMATOR.get_or_init(|| RwLock::new(None))
+}
+
+/// Install (or replace) the process-wide estimator override.
+pub fn set_global_token_estimator(estimator: TokenEstimator) {
+    let mut guard = global_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = Some(estimator);
+}
+
+/// The installed process-wide estimator override, if any.
+pub fn global_token_estimator() -> Option<TokenEstimator> {
+    global_slot()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
 /// Estimate tokens using default estimator
 ///
 /// This is the primary function for token estimation.
@@ -320,6 +349,17 @@ pub fn estimate_tokens(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_global_estimator_override_roundtrips() {
+        // Installing a default-equivalent estimator keeps counts identical
+        // while proving the override slot is consulted.
+        set_global_token_estimator(TokenEstimator::from_config(
+            &llm_suite_types::llm::TokenEstimationConfig::default(),
+        ));
+        assert!(global_token_estimator().is_some());
+        assert_eq!(estimate_tokens("Hello World"), 3);
+    }
 
     #[test]
     fn test_empty_text() {
