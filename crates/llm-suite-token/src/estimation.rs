@@ -175,6 +175,15 @@ impl TokenEstimator {
         }
     }
 
+    /// Token end offsets from the resolved tokenizer, when it can
+    /// produce them faithfully. `None` means the caller should use
+    /// coefficient weights instead.
+    pub fn token_ends(&self, text: &str) -> Option<Vec<usize>> {
+        self.tokenizer
+            .as_ref()
+            .and_then(|tokenizer| tokenizer.encode_token_ends(text))
+    }
+
     /// Coefficient-based estimate, ignoring any resolved tokenizer.
     pub fn estimate_heuristic(&self, text: &str) -> usize {
         let bytes = text.as_bytes();
@@ -249,6 +258,19 @@ impl TokenEstimator {
     /// Returns the byte offset where to split. The offset always advances by
     /// whole chars, so the result is guaranteed to be a char boundary.
     pub fn find_split_point(&self, text: &str, max_tokens: usize) -> usize {
+        // With a resolved tokenizer, split at a token boundary so the
+        // prefix encodes to at most `max_tokens` real tokens; without
+        // usable ends the coefficient walk below applies.
+        if let Some(ends) = self.token_ends(text) {
+            if max_tokens == 0 {
+                return 0;
+            }
+            if ends.len() <= max_tokens {
+                return text.len();
+            }
+            return floor_char_boundary(text, ends[max_tokens - 1]);
+        }
+
         let mut bytes = 0;
         let mut tokens = 0.0f32;
         let mut last_break = 0; // byte index of last safe split (newline/space)
@@ -331,6 +353,18 @@ pub fn set_global_token_estimator(estimator: TokenEstimator) {
     *guard = Some(estimator);
 }
 
+/// Remove the process-wide estimator override.
+///
+/// Assembly calls this when the new configuration carries no token
+/// estimation settings, so a previously installed estimator from an
+/// earlier model cannot leak into later counting.
+pub fn clear_global_token_estimator() {
+    let mut guard = global_slot()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = None;
+}
+
 /// The installed process-wide estimator override, if any.
 pub fn global_token_estimator() -> Option<TokenEstimator> {
     global_slot()
@@ -359,6 +393,38 @@ mod tests {
         ));
         assert!(global_token_estimator().is_some());
         assert_eq!(estimate_tokens("Hello World"), 3);
+        clear_global_token_estimator();
+        assert!(global_token_estimator().is_none());
+        assert_eq!(estimate_tokens("Hello World"), 3);
+    }
+
+    #[cfg(feature = "tokenizer-tiktoken")]
+    #[test]
+    fn test_tokenizer_estimator_counts_and_splits_exactly() {
+        use llm_suite_types::llm::{TiktokenEncoding, TokenizerKind, TokenizerSpec};
+        let estimator = TokenEstimator::from_config(
+            &llm_suite_types::llm::TokenEstimationConfig {
+                tokenizer: Some(TokenizerSpec {
+                    kind: TokenizerKind::Tiktoken,
+                    encoding: Some(TiktokenEncoding::O200kBase),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert_eq!(estimator.tokenizer_id(), Some("tiktoken:o200k_base"));
+        let text = "fn handle_request(input: &str) -> Result<String, Error> { parse(input) }";
+        let total = estimator.estimate_text(text);
+        let ends = estimator.token_ends(text).expect("token ends");
+        assert_eq!(ends.len(), total);
+        for budget in [1usize, 3, 7] {
+            let split = estimator.find_split_point(text, budget);
+            assert!(
+                estimator.estimate_text(&text[..split]) <= budget,
+                "split at {split} must fit budget {budget}"
+            );
+            assert!(text.is_char_boundary(split));
+        }
     }
 
     #[test]

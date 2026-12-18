@@ -49,6 +49,16 @@ pub enum TokenizerError {
 /// `tiktoken:o200k_base` or `hf:/opt/tokenizers/qwen/tokenizer.json`.
 pub trait Tokenizer: Send + Sync + fmt::Debug {
     fn encode_len(&self, text: &str) -> usize;
+    /// Byte offset just past each token, in encoding order.
+    ///
+    /// The default returns `None`; callers that need a prefix cost table
+    /// treat `None` as unavailable and fall back to coefficient weights.
+    /// Implementations return `None` (never a partial list) when offsets
+    /// cannot be produced faithfully, and every returned end is a
+    /// strictly increasing byte offset not past `text.len()`.
+    fn encode_token_ends(&self, _text: &str) -> Option<Vec<usize>> {
+        None
+    }
     fn id(&self) -> &str;
 }
 
@@ -68,11 +78,15 @@ fn cached(key: &str) -> Option<Arc<dyn Tokenizer>> {
 }
 
 #[cfg(any(feature = "tokenizer-tiktoken", feature = "tokenizer-hf"))]
-fn remember(key: String, tokenizer: Arc<dyn Tokenizer>) {
+fn remember(key: String, tokenizer: Arc<dyn Tokenizer>) -> Arc<dyn Tokenizer> {
+    // Insert-if-absent so concurrent resolutions of the same spec all
+    // share the first built instance instead of racing overwrites.
     cache()
         .lock()
         .expect("tokenizer cache lock")
-        .insert(key, tokenizer);
+        .entry(key)
+        .or_insert(tokenizer)
+        .clone()
 }
 
 /// Resolve a tokenizer spec, reporting unavailable or malformed backends.
@@ -159,8 +173,7 @@ fn tiktoken_tokenizer(encoding: TiktokenEncoding) -> Result<Arc<dyn Tokenizer>, 
         bpe,
         id: key.clone(),
     });
-    remember(key, tokenizer.clone());
-    Ok(tokenizer)
+    Ok(remember(key, tokenizer))
 }
 
 #[cfg(not(feature = "tokenizer-tiktoken"))]
@@ -190,6 +203,25 @@ impl Tokenizer for TiktokenTokenizer {
         self.bpe.encode_with_special_tokens(text).len()
     }
 
+    fn encode_token_ends(&self, text: &str) -> Option<Vec<usize>> {
+        // This backend exposes no offset API, so recover ends from the
+        // decoded byte length of each rank. Byte-level ranks can split a
+        // multi-byte character; the cumulative ends then fall inside a
+        // character and callers floor them to char boundaries.
+        let ranks = self.bpe.encode_with_special_tokens(text);
+        let mut ends = Vec::with_capacity(ranks.len());
+        let mut offset = 0usize;
+        for rank in &ranks {
+            offset += self.bpe.decode_bytes(std::slice::from_ref(rank)).ok()?.len();
+            ends.push(offset);
+        }
+        if offset == text.len() {
+            Some(ends)
+        } else {
+            None
+        }
+    }
+
     fn id(&self) -> &str {
         &self.id
     }
@@ -214,8 +246,7 @@ fn hf_tokenizer(
         add_special_tokens,
         id: key.clone(),
     });
-    remember(key, tokenizer.clone());
-    Ok(tokenizer)
+    Ok(remember(key, tokenizer))
 }
 
 #[cfg(not(feature = "tokenizer-hf"))]
@@ -263,10 +294,39 @@ struct HfTokenizer {
 #[cfg(feature = "tokenizer-hf")]
 impl Tokenizer for HfTokenizer {
     fn encode_len(&self, text: &str) -> usize {
-        self.tokenizer
+        match self.tokenizer.encode(text, self.add_special_tokens) {
+            Ok(encoding) => encoding.get_ids().len(),
+            // An encoding failure must never read as zero cost, which
+            // would pass every budget check. Fall back to the default
+            // coefficient heuristic for this call.
+            Err(_) => {
+                crate::estimation::TokenEstimator::default().estimate_heuristic(text)
+            }
+        }
+    }
+
+    fn encode_token_ends(&self, text: &str) -> Option<Vec<usize>> {
+        let encoding = self
+            .tokenizer
             .encode(text, self.add_special_tokens)
-            .map(|encoding| encoding.get_ids().len())
-            .unwrap_or(0)
+            .ok()?;
+        // Special tokens added by post-processing carry empty ranges at
+        // the edges; only real spans contribute an end offset.
+        let mut ends = Vec::new();
+        for &(start, end) in encoding.get_offsets() {
+            if end <= start || end > text.len() {
+                continue;
+            }
+            if ends.last().is_some_and(|&last| end <= last) {
+                continue;
+            }
+            ends.push(end);
+        }
+        if ends.is_empty() && !text.is_empty() {
+            None
+        } else {
+            Some(ends)
+        }
     }
 
     fn id(&self) -> &str {
@@ -327,6 +387,34 @@ mod tests {
             .expect("resolve")
             .expect("tokenizer");
         assert!(Arc::ptr_eq(&tokenizer, &again));
+    }
+
+    #[cfg(feature = "tokenizer-tiktoken")]
+    #[test]
+    fn tiktoken_token_ends_reconstruct_text() {
+        let spec = TokenizerSpec {
+            kind: TokenizerKind::Tiktoken,
+            encoding: Some(TiktokenEncoding::O200kBase),
+            ..Default::default()
+        };
+        let tokenizer = resolve_tokenizer_checked(Some(&spec))
+            .expect("resolve")
+            .expect("tokenizer");
+        for text in ["Hello, world!", "fn foo() -> u32 { 42 }", "媒体服务器 parse"] {
+            let ends = tokenizer
+                .encode_token_ends(text)
+                .expect("token ends for fixture text");
+            assert_eq!(
+                ends.len(),
+                tokenizer.encode_len(text),
+                "one end per token: {text:?}"
+            );
+            assert_eq!(*ends.last().expect("ends"), text.len());
+            assert!(
+                ends.windows(2).all(|pair| pair[0] < pair[1]),
+                "ends strictly increase: {text:?}"
+            );
+        }
     }
 
     #[cfg(feature = "tokenizer-hf")]
