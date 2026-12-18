@@ -1,10 +1,8 @@
-use super::validate::ANTHROPIC_DEFAULT_MAX_TOKENS;
 use crate::error::{LlmError, LlmResult};
 use llm_suite_types::llm::generation::{
     LlmGenerationParams, LlmServiceTier, LlmThinkingConfig, LlmToolChoice, ResponseFormatKind,
     ThinkingLevel, ToolChoiceMode,
 };
-use llm_suite_types::llm::ProviderCompat;
 
 /// Resolve the wire value for a thinking level.
 ///
@@ -56,39 +54,6 @@ pub fn apply_sampling_by_level(body: &mut serde_json::Value, thinking: &LlmThink
         return;
     }
     *body = crate::codecs::helpers::deep_merge(body, overrides);
-}
-
-/// Downgrade `strict: true` structured-output markers when the endpoint
-/// cannot honor them.
-///
-/// Some OpenAI-compatible gateways reject `strict: true`; with
-/// `supports_strict_mode == Some(false)` the request still carries the
-/// schema, only the strict marker is relaxed to `false`. Any other compat
-/// (including absent) leaves the body untouched.
-pub fn apply_compat_strict(body: &mut serde_json::Value, compat: Option<&ProviderCompat>) {
-    if compat.and_then(|c| c.supports_strict_mode) != Some(false) {
-        return;
-    }
-    // Chat Completions nests the marker under `response_format.json_schema`.
-    if let Some(marker) = body
-        .get_mut("response_format")
-        .and_then(|v| v.get_mut("json_schema"))
-        .and_then(|v| v.get_mut("strict"))
-    {
-        if marker == &serde_json::json!(true) {
-            *marker = serde_json::json!(false);
-        }
-    }
-    // The Responses API keeps it flat under `text.format`.
-    if let Some(marker) = body
-        .get_mut("text")
-        .and_then(|v| v.get_mut("format"))
-        .and_then(|v| v.get_mut("strict"))
-    {
-        if marker == &serde_json::json!(true) {
-            *marker = serde_json::json!(false);
-        }
-    }
 }
 
 /// Chat Completions names a function through a nested `function` object.
@@ -267,19 +232,30 @@ pub fn apply_openai_chat(body: &mut serde_json::Value, gen: &LlmGenerationParams
             Some(ResponseFormatKind::JsonObject) => {
                 body["response_format"] = serde_json::json!({"type": "json_object"});
             }
-            Some(ResponseFormatKind::JsonSchema) | None => {
+            Some(ResponseFormatKind::JsonSchema) => {
                 // The official shape nests the definition under
                 // `json_schema`; `name` and `schema` are both required
                 // there, a bare `name` next to the type is not read.
+                let name = format.name.clone().ok_or_else(|| {
+                    LlmError::ConfigError(
+                        "json_schema response format requires an explicit name".to_string(),
+                    )
+                })?;
+                let schema = format.schema.clone().ok_or_else(|| {
+                    LlmError::ConfigError(
+                        "json_schema response format requires an explicit schema".to_string(),
+                    )
+                })?;
                 body["response_format"] = serde_json::json!({
                     "type": "json_schema",
                     "json_schema": {
-                        "name": format.name.clone().unwrap_or_else(|| "response".to_string()),
-                        "schema": format.schema.clone().unwrap_or_else(|| serde_json::json!({"type": "object"})),
+                        "name": name,
+                        "schema": schema,
                         "strict": format.strict.unwrap_or(false),
                     }
                 });
             }
+            None => {}
         }
     }
     if gen.top_k.is_some() {
@@ -407,20 +383,29 @@ pub fn apply_openai_responses(
                 );
                 has_text = true;
             }
-            Some(ResponseFormatKind::JsonSchema) | None => {
-                if let Some(ref schema) = format.schema {
-                    text.insert(
-                        "format".to_string(),
-                        serde_json::json!({
-                            "type": "json_schema",
-                            "name": format.name.clone().unwrap_or_else(|| "response".to_string()),
-                            "schema": schema,
-                            "strict": format.strict.unwrap_or(false),
-                        }),
-                    );
-                    has_text = true;
-                }
+            Some(ResponseFormatKind::JsonSchema) => {
+                let name = format.name.clone().ok_or_else(|| {
+                    LlmError::ConfigError(
+                        "json_schema response format requires an explicit name".to_string(),
+                    )
+                })?;
+                let schema = format.schema.clone().ok_or_else(|| {
+                    LlmError::ConfigError(
+                        "json_schema response format requires an explicit schema".to_string(),
+                    )
+                })?;
+                text.insert(
+                    "format".to_string(),
+                    serde_json::json!({
+                        "type": "json_schema",
+                        "name": name,
+                        "schema": schema,
+                        "strict": format.strict.unwrap_or(false),
+                    }),
+                );
+                has_text = true;
             }
+            None => {}
         }
     }
     if has_text {
@@ -448,7 +433,11 @@ pub fn apply_openai_responses(
 }
 
 pub fn apply_anthropic(body: &mut serde_json::Value, gen: &LlmGenerationParams) -> LlmResult<()> {
-    let max_tokens = gen.max_tokens.unwrap_or(ANTHROPIC_DEFAULT_MAX_TOKENS);
+    let Some(max_tokens) = gen.max_tokens else {
+        return Err(LlmError::ConfigError(
+            "Anthropic profiles must set generation.max_tokens explicitly".to_string(),
+        ));
+    };
     body["max_tokens"] = serde_json::json!(max_tokens);
     if let Some(ref stop) = gen.stop {
         body["stop_sequences"] = serde_json::json!(stop);

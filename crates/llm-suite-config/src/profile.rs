@@ -4,9 +4,9 @@ use llm_suite_types::llm::generation::wire_supported_thinking_levels;
 use llm_suite_types::llm::LlmProfile;
 use std::sync::{Arc, Mutex};
 
-/// Manages LLM profiles with default-profile semantics (first registered
-/// profile becomes the default; an explicit default can be set; removing the
-/// default falls back to the first remaining profile).
+/// Manages LLM profiles. The default profile is an explicit host choice
+/// (`set_default`); registration never implies one and removing the
+/// default never silently retargets it.
 #[derive(Clone)]
 pub struct ProfileManager {
     profiles: Arc<DashMap<String, LlmProfile>>,
@@ -22,29 +22,16 @@ impl ProfileManager {
     }
 
     /// Register a profile, validating required fields (id/name/model) early
-    /// so misconfiguration surfaces at assembly time. The first registered
-    /// profile becomes the default.
+    /// so misconfiguration surfaces at assembly time.
     pub fn register(&self, profile: LlmProfile) -> LlmResult<()> {
         validate_profile(&profile)?;
-        let is_first = self.profiles.is_empty();
         self.profiles.insert(profile.id.clone(), profile);
-        if is_first {
-            *llm_suite_common::lock::lock_ok(self.default_id.lock()) = Some(
-                self.profiles
-                    .iter()
-                    .next()
-                    .map(|r| r.key().clone())
-                    .unwrap_or_default(),
-            );
-        }
         Ok(())
     }
 
-    /// Resolve a profile by id; an empty id resolves to the default profile.
+    /// Resolve a profile by literal id. There is no empty-id or sentinel
+    /// aliasing: callers that want the default use `get_default` explicitly.
     pub fn get(&self, id: &str) -> Option<LlmProfile> {
-        if id.is_empty() {
-            return self.get_default();
-        }
         self.profiles.get(id).map(|r| r.clone())
     }
 
@@ -52,6 +39,11 @@ impl ProfileManager {
     pub fn get_default(&self) -> Option<LlmProfile> {
         let id = llm_suite_common::lock::lock_ok(self.default_id.lock()).clone()?;
         self.profiles.get(&id).map(|r| r.clone())
+    }
+
+    /// Clear the default profile; no profile is default until one is set.
+    pub fn clear_default(&self) {
+        *llm_suite_common::lock::lock_ok(self.default_id.lock()) = None;
     }
 
     /// Set the default profile.
@@ -67,13 +59,13 @@ impl ProfileManager {
         self.profiles.iter().map(|r| r.clone()).collect()
     }
 
-    /// Remove a profile; if it was the default, fall back to the first
-    /// remaining profile (or none).
+    /// Remove a profile. Removing the current default clears it; the
+    /// caller must set a new default explicitly.
     pub fn remove(&self, id: &str) -> Option<LlmProfile> {
         let removed = self.profiles.remove(id).map(|(_, v)| v)?;
         let mut default_id = llm_suite_common::lock::lock_ok(self.default_id.lock());
         if default_id.as_deref() == Some(id) {
-            *default_id = self.profiles.iter().next().map(|r| r.key().clone());
+            *default_id = None;
         }
         Some(removed)
     }
@@ -119,12 +111,6 @@ pub fn validate_profile(profile: &LlmProfile) -> LlmResult<()> {
     }
     if let Some(ref gen) = profile.generation {
         validate_generation_params(gen, &profile.format, &profile.id)?;
-    }
-    if let Err(reason) = llm_suite_types::llm::parse_request_limits(&profile.parameters) {
-        return Err(LlmError::ConfigError(format!(
-            "Profile '{}' has invalid request limits: {reason}",
-            profile.id
-        )));
     }
     if let Some(proxy) = profile.proxy.as_deref() {
         llm_suite_proxy::reject_userinfo(proxy).map_err(|_| {
@@ -242,7 +228,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -250,8 +236,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -304,32 +288,18 @@ mod tests {
     }
 
     #[test]
-    fn first_registered_becomes_default_and_empty_get_resolves_to_default() {
+    fn registration_never_implies_a_default() {
         let manager = ProfileManager::new();
         manager.register(profile_with_id("p1")).unwrap();
         manager.register(profile_with_id("p2")).unwrap();
 
-        assert_eq!(manager.get_default().unwrap().id, "p1");
-        assert_eq!(manager.get("").unwrap().id, "p1");
-        assert_eq!(manager.default_id().as_deref(), Some("p1"));
-    }
-
-    #[test]
-    fn set_default_and_remove_fallback() {
-        let manager = ProfileManager::new();
-        manager.register(profile_with_id("p1")).unwrap();
-        manager.register(profile_with_id("p2")).unwrap();
-
-        manager.set_default("p2").unwrap();
-        assert_eq!(manager.get_default().unwrap().id, "p2");
-        assert!(manager.set_default("nope").is_err());
-
-        manager.remove("p2");
-        assert_eq!(manager.get_default().unwrap().id, "p1");
-
-        manager.remove("p1");
         assert!(manager.get_default().is_none());
         assert!(manager.get("").is_none());
+        assert!(manager.get("default").is_none());
+        assert_eq!(manager.default_id(), None);
+        manager.set_default("p2").unwrap();
+        assert_eq!(manager.get_default().unwrap().id, "p2");
+        assert_eq!(manager.default_id().as_deref(), Some("p2"));
     }
 
     #[test]
@@ -517,12 +487,4 @@ mod tests {
         assert!(validate_profile(&bad_sampling).is_err());
     }
 
-    #[test]
-    fn mistyped_request_limits_fail_profile_validation() {
-        let mut profile = valid_profile();
-        profile.parameters = Some(serde_json::json!({
-            "request_limits": {"max_images_per_message": "two"}
-        }));
-        assert!(validate_profile(&profile).is_err());
-    }
 }

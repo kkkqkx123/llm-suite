@@ -60,8 +60,6 @@ pub fn build_common_body(
 
     let generation = super::super::shared::resolve_generation(request, profile)?;
     crate::generation::apply_openai_responses(&mut body, &generation)?;
-    crate::generation::apply_compat_strict(&mut body, profile.compat.as_ref());
-    super::super::shared::merge_and_apply_params(&mut body, profile, &request.parameters);
     super::super::shared::apply_openai_prompt_cache(&mut body, request);
 
     if !use_text_mode {
@@ -208,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_is_relaxed_when_the_endpoint_rejects_it() {
+    fn strict_is_emitted_as_configured() {
         let codec = OpenaiResponseCodec::new();
         let mut request = count_request();
         request.generation = Some(llm_suite_types::llm::generation::LlmGenerationParams {
@@ -220,14 +218,15 @@ mod tests {
             }),
             ..Default::default()
         });
-        let mut profile = count_profile();
-        profile.compat = Some(llm_suite_types::llm::ProviderCompat {
-            supports_strict_mode: Some(false),
-            ..Default::default()
-        });
-        let built = codec.build_request(&request, &profile).expect("must build");
+        let built = codec
+            .build_request(&request, &count_profile())
+            .expect("must build");
         let body = request_body(&built);
-        assert_eq!(body["text"]["format"]["strict"], serde_json::json!(false));
+        assert_eq!(
+            body["text"]["format"]["strict"],
+            serde_json::json!(true),
+            "strict is emitted exactly as configured"
+        );
     }
 
     #[test]

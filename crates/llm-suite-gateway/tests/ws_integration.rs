@@ -31,7 +31,7 @@ fn ws_profile(id: &str, base_url: &str, ws: LlmWsTransport) -> LlmProfile {
         supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: Some(base_url.to_string()),
-        parameters: None,
+        request_limits: None,
         generation: None,
         timeout: Some(5),
         max_retries: Some(0),
@@ -39,8 +39,6 @@ fn ws_profile(id: &str, base_url: &str, ws: LlmWsTransport) -> LlmProfile {
         headers: None,
         metadata: None,
         tool_call_protocol: None,
-        auth_type: None,
-        custom_headers: None,
         custom_body: None,
         custom_body_enabled: None,
         query_params: None,
@@ -65,22 +63,18 @@ fn stream_request(profile_id: &str) -> LlmRequest {
         conversation: None,
         profile_id: profile_id.to_string(),
         messages: vec![user_text("hello")],
-        parameters: None,
+        request_limits: None,
         generation: None,
         tools: None,
         tool_call_protocol: None,
         locked_tool_call_protocol: None,
-        violation_policy: None,
         execution_id: None,
         stream: Some(true),
         dead_loop_detection: None,
-        protocol_auto_converted: None,
         timeout_ms: None,
         prompt_caching: None,
         token_estimation: None,
         cached_content: None,
-        max_retries: None,
-        retry_delay_ms: None,
         extra_headers: None,
     }
 }
@@ -232,32 +226,7 @@ async fn spawn_sse_but_no_upgrade() -> u16 {
 }
 
 #[tokio::test]
-async fn a_failed_upgrade_falls_back_to_http_when_the_profile_allows_it() {
-    let port = spawn_sse_but_no_upgrade().await;
-    let gateway = gateway_with_ws_profile(
-        port,
-        LlmWsTransport {
-            enabled: Some(true),
-            fallback_to_http: Some(true),
-            ..Default::default()
-        },
-    );
-
-    let stream = gateway
-        .generate_stream(&stream_request("ws-1"), None)
-        .await
-        .expect("the fallback must produce a stream");
-    let (text, final_content) = collect(stream).await;
-    assert_eq!(text, "over http", "the HTTP path must serve the turn");
-    assert_eq!(final_content, "over http");
-    assert!(
-        gateway.ws_connections().is_empty(),
-        "a failed upgrade must not leave a pooled socket behind"
-    );
-}
-
-#[tokio::test]
-async fn a_failed_upgrade_surfaces_when_the_fallback_is_off() {
+async fn a_failed_upgrade_surfaces_as_an_error() {
     let port = spawn_sse_but_no_upgrade().await;
     let gateway = gateway_with_ws_profile(
         port,
@@ -271,12 +240,11 @@ async fn a_failed_upgrade_surfaces_when_the_fallback_is_off() {
         .generate_stream(&stream_request("ws-1"), None)
         .await
         .err()
-        .expect("without fallback the failure must surface");
+        .expect("a failed upgrade must surface as an error");
     assert!(
         matches!(error, llm_suite_codec::error::LlmError::WsConnect(_)),
         "{error:?}"
     );
-    // Safe to retry: nothing reached the server.
     assert!(error.is_retryable());
 }
 

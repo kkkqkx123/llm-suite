@@ -47,24 +47,15 @@ pub struct WsConnector {
     key: String,
     config: WsConnectConfig,
     options: WsOptions,
-    /// Fall back to the HTTP path when the socket cannot be established at
-    /// all. Never applied once a `response.create` has been written.
-    fallback_to_http: bool,
 }
 
 impl WsConnector {
-    pub fn new(
-        pool: Arc<WsPool>,
-        key: String,
-        config: WsConnectConfig,
-        fallback_to_http: bool,
-    ) -> Self {
+    pub fn new(pool: Arc<WsPool>, key: String, config: WsConnectConfig) -> Self {
         Self {
             pool,
             key,
             config,
             options: WsOptions::default(),
-            fallback_to_http,
         }
     }
 
@@ -87,11 +78,6 @@ impl WsConnector {
             .await
     }
 
-    /// True when a connect failure may transparently degrade to HTTP.
-    pub fn falls_back_to_http(&self) -> bool {
-        self.fallback_to_http
-    }
-
     /// Cache key this connector is pooled under (used by metrics and eviction).
     pub fn key(&self) -> &str {
         self.key.as_str()
@@ -106,7 +92,6 @@ impl std::fmt::Debug for WsConnector {
             .field("key", &self.key)
             .field("endpoint", &self.config.endpoint)
             .field("tls", &self.options.tls)
-            .field("fallback_to_http", &self.fallback_to_http)
             .finish()
     }
 }

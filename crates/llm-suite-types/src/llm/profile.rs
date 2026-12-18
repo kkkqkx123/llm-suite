@@ -78,8 +78,10 @@ pub struct LlmProfile {
     pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<serde_json::Value>,
+    /// Admission limits enforced by the gateway before encoding;
+    /// a per-request value replaces this wholesale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_limits: Option<super::limits::LlmRequestLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<super::generation::LlmGenerationParams>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,13 +96,6 @@ pub struct LlmProfile {
     pub metadata: Option<crate::Metadata>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_protocol: Option<super::tool_call_protocol::ToolCallProtocolConfig>,
-    /// Authentication type: "native" (format-specific headers) or "bearer"
-    /// (Authorization: Bearer). Defaults to "native".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth_type: Option<String>,
-    /// Custom headers to add to every request (simple key-value map).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub custom_headers: Option<crate::Metadata>,
     /// Custom body fields to deep-merge into the request body.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_body: Option<serde_json::Value>,
@@ -137,8 +132,8 @@ pub struct LlmProfile {
     /// `generation.max_tokens` output limit that actually travels the wire.
     /// Consumers are runtime context budgeting, UI display and
     /// `assemble_check`/bootstrap backfill; the wire side keeps using
-    /// `generation.max_tokens` (Anthropic falls back to
-    /// `ANTHROPIC_DEFAULT_MAX_TOKENS` when unset).
+    /// `generation.max_tokens`, which Anthropic profiles must set
+    /// explicitly.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
     /// Effective thinking levels this profile supports, computed by the

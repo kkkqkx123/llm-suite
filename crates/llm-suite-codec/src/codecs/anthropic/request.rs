@@ -38,7 +38,6 @@ pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde
 
     let generation = super::super::shared::resolve_generation(request, profile)?;
     crate::generation::apply_anthropic(&mut body, &generation)?;
-    super::super::shared::merge_and_apply_params(&mut body, profile, &request.parameters);
 
     if !use_text_mode {
         if let Some(tools) = &request.tools {
@@ -167,15 +166,24 @@ mod tests {
 
     #[test]
     fn params_pass_through_except_stream_and_stop() {
+        use llm_suite_types::llm::generation::{
+            LlmThinkingConfig, LlmToolChoice, ToolChoiceMode,
+        };
         let req = request(
             vec![msg(MessageRole::User, "Hello")],
-            Some(serde_json::json!({
-                "temperature": 0.2,
-                "thinking": {"type": "enabled", "budget_tokens": 1024},
-                "tool_choice": {"type": "auto"},
-                "stop": ["END"],
-                "stream": true,
-            })),
+            Some(llm_suite_types::llm::generation::LlmGenerationParams {
+                temperature: Some(0.2),
+                thinking: Some(LlmThinkingConfig {
+                    budget_tokens: Some(1024),
+                    ..Default::default()
+                }),
+                tool_choice: Some(LlmToolChoice {
+                    mode: Some(ToolChoiceMode::Auto),
+                    ..Default::default()
+                }),
+                stop: Some(vec!["END".to_string()]),
+                ..Default::default()
+            }),
         );
         let body = build_body(&req, &profile()).expect("must build");
 
@@ -462,13 +470,14 @@ mod tests {
 
     #[test]
     fn system_block_array_gets_the_breakpoint() {
-        let mut req = request(vec![msg(MessageRole::User, "Hi")], None);
-        req.parameters = Some(serde_json::json!({
-            "system": [
-                {"type": "text", "text": "You are a helper"},
-                {"type": "text", "text": "Extra rules"}
-            ]
-        }));
+        let req = request(
+            vec![
+                msg(MessageRole::System, "You are a helper"),
+                msg(MessageRole::System, "Extra rules"),
+                msg(MessageRole::User, "Hi"),
+            ],
+            None,
+        );
         let mut caching_profile = profile();
         caching_profile.prompt_caching = Some(LlmPromptCaching { ttl: None });
         let body = build_body(&req, &caching_profile).expect("must build");

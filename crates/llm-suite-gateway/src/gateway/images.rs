@@ -91,7 +91,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: Some("sk-test".to_string()),
             base_url: Some("https://api.openai.com/v1".to_string()),
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -99,8 +99,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -189,7 +187,7 @@ mod tests {
             app_name: None,
             app_url: None,
         });
-        pending.custom_headers = Some(
+        pending.headers = Some(
             [("User-Agent".to_string(), serde_json::json!("explicit/2.0"))]
                 .into_iter()
                 .collect(),

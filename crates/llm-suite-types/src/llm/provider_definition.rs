@@ -18,11 +18,7 @@ pub struct LlmProviderDefinition {
     /// Default base URL; a profile-level `base_url` wins when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Default auth type (`native` / `bearer` / `x-api-key` /
-    /// `x-goog-api-key`); a profile-level `auth_type` wins when set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth_type: Option<String>,
-    /// Default headers; profile `custom_headers` override per key.
+    /// Default headers; profile `headers` override per key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_headers: Option<crate::Metadata>,
     /// Wire protocol format resolved through `CodecRegistry`
@@ -51,7 +47,7 @@ pub struct LlmProviderDefinition {
     pub auth: Option<super::ProviderAuthRef>,
     /// Default compatibility opinions shared by profiles on this provider.
     /// A profile-level `compat` overlays these per field; unset fields
-    /// fall back to automatic detection.
+    /// keep the codec defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compat: Option<super::ProviderCompat>,
     /// Default client identity headers shared by profiles on this provider.

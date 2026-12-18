@@ -116,11 +116,6 @@ pub struct LlmWsTransport {
     /// Default lane for requests that do not pin `conversation.stream_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_id: Option<String>,
-    /// Fall back to HTTP when the socket cannot be established at all.
-    /// Only honored before any `response.create` is written — once a request
-    /// is on the wire, falling back could bill the caller twice.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fallback_to_http: Option<bool>,
     /// Issue `POST /responses/{id}/cancel` on cancel in addition to the local
     /// lane detach. The socket protocol has no `response.cancel` client event,
     /// so a detached lane keeps generating (and billing) server-side unless
@@ -160,7 +155,6 @@ impl LlmWsTransport {
             && self.rotate_after_secs.is_none()
             && self.max_lanes.is_none()
             && self.stream_id.is_none()
-            && self.fallback_to_http.is_none()
             && self.cancel_remote.is_none()
             && self.danger_accept_invalid_certs.is_none()
     }
@@ -178,11 +172,6 @@ impl LlmWsTransport {
         self.max_lanes
             .unwrap_or(Self::DEFAULT_MAX_LANES)
             .clamp(1, Self::SERVER_MAX_LANES)
-    }
-
-    /// True when the caller wants a socket failure to fall back to HTTP.
-    pub fn falls_back_to_http(&self) -> bool {
-        self.fallback_to_http == Some(true)
     }
 
     /// True when cancel should also ask the server to stop generating.
@@ -211,9 +200,6 @@ impl LlmWsTransport {
         }
         if over.stream_id.is_some() {
             self.stream_id = over.stream_id.clone();
-        }
-        if over.fallback_to_http.is_some() {
-            self.fallback_to_http = over.fallback_to_http;
         }
         if over.cancel_remote.is_some() {
             self.cancel_remote = over.cancel_remote;
@@ -314,7 +300,6 @@ mod tests {
         let ws = LlmWsTransport::default();
         assert!(ws.is_empty());
         assert!(!ws.is_enabled());
-        assert!(!ws.falls_back_to_http());
         assert!(!ws.cancels_remote());
         // Absent knobs resolve to the documented defaults.
         assert_eq!(ws.rotate_after(), LlmWsTransport::DEFAULT_ROTATE_AFTER_SECS);

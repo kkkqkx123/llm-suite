@@ -106,17 +106,9 @@ impl ThinkingDisplay {
 pub struct LlmThinkingConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<ThinkingLevel>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "budgetTokens",
-        alias = "budget_tokens"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub budget_tokens: Option<u32>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "includeThoughts",
-        alias = "include_thoughts"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adaptive: Option<bool>,
@@ -265,11 +257,7 @@ impl ToolChoiceMode {
 pub struct LlmToolChoice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<ToolChoiceMode>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "toolName",
-        alias = "tool_name"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
 }
 
@@ -283,7 +271,7 @@ pub enum ResponseFormatKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct LlmResponseFormat {
-    #[serde(default, alias = "type")]
+    #[serde(default)]
     pub kind: Option<ResponseFormatKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -303,7 +291,6 @@ pub enum LlmServiceTier {
     Priority,
     Fast,
     Ultrafast,
-    #[serde(alias = "standardOnly")]
     StandardOnly,
 }
 
@@ -352,27 +339,11 @@ impl LlmMaxTokenField {
 pub struct LlmGenerationParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "topP",
-        alias = "top_p"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "topK",
-        alias = "top_k"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub top_k: Option<u32>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "maxTokens",
-        alias = "max_tokens",
-        alias = "maxCompletionTokens",
-        alias = "max_completion_tokens",
-        alias = "maxOutputTokens",
-        alias = "max_output_tokens"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
     /// Explicit wire-field selection for the OpenAI Chat `max_tokens`
     /// parameter. Defaults to `max_completion_tokens`, the field the
@@ -386,51 +357,23 @@ pub struct LlmGenerationParams {
     pub thinking: Option<LlmThinkingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verbosity: Option<Verbosity>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "toolChoice",
-        alias = "tool_choice"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<LlmToolChoice>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "parallelToolCalls",
-        alias = "parallel_tool_calls"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "responseFormat",
-        alias = "response_format"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<LlmResponseFormat>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "serviceTier",
-        alias = "service_tier"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<LlmServiceTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "userId",
-        alias = "user_id"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "frequencyPenalty",
-        alias = "frequency_penalty"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub frequency_penalty: Option<f64>,
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        alias = "presencePenalty",
-        alias = "presence_penalty"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub presence_penalty: Option<f64>,
     /// Modalities the model should produce (Gemini `responseModalities`,
     /// OpenAI audio-output models).
@@ -438,10 +381,10 @@ pub struct LlmGenerationParams {
     /// `None` keeps the provider default (text). Asking for audio is what
     /// turns a chat model into a speech model; the response then carries
     /// [`crate::MessageContent::OutputAudio`] blocks.
-    #[serde(skip_serializing_if = "Option::is_none", alias = "responseModalities")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub response_modalities: Option<Vec<ResponseModality>>,
     /// Speech settings for the generated audio (`speechConfig`).
-    #[serde(skip_serializing_if = "Option::is_none", alias = "speechConfig")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_config: Option<SpeechGenerationConfig>,
 }
 
@@ -487,7 +430,6 @@ pub struct SpeechGenerationConfig {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        alias = "languageCode"
     )]
     pub language: Option<String>,
 }
@@ -505,6 +447,51 @@ impl SpeechGenerationConfig {
     pub fn with_language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
         self
+    }
+}
+
+impl LlmThinkingConfig {
+    /// Field-level merge of an overlay thinking config: scalars the overlay
+    /// sets win, the per-level maps merge per key with the overlay winning.
+    /// Level and budget tokens are alternative modes, so an overlay that
+    /// sets a level clears a base budget unless it sets one itself (and
+    /// symmetrically for a budget overlay), keeping mutually exclusive
+    /// formats from merging into a contradictory config.
+    pub fn merge_over(&mut self, over: &LlmThinkingConfig) {
+        if over.level.is_some() {
+            self.level = over.level;
+            self.budget_tokens = over.budget_tokens;
+        } else if over.budget_tokens.is_some() {
+            self.budget_tokens = over.budget_tokens;
+            self.level = over.level;
+        }
+        if over.include_thoughts.is_some() {
+            self.include_thoughts = over.include_thoughts;
+        }
+        if over.adaptive.is_some() {
+            self.adaptive = over.adaptive;
+        }
+        if over.display.is_some() {
+            self.display = over.display;
+        }
+        if over.summary.is_some() {
+            self.summary = over.summary;
+        }
+        if over.levels.is_some() {
+            self.levels = over.levels.clone();
+        }
+        if let Some(over_map) = over.value_map.as_ref() {
+            let map = self.value_map.get_or_insert_with(HashMap::new);
+            for (key, value) in over_map {
+                map.insert(key.clone(), value.clone());
+            }
+        }
+        if let Some(over_sampling) = over.sampling_by_level.as_ref() {
+            let sampling = self.sampling_by_level.get_or_insert_with(HashMap::new);
+            for (key, value) in over_sampling {
+                sampling.insert(key.clone(), value.clone());
+            }
+        }
     }
 }
 
@@ -550,8 +537,11 @@ impl LlmGenerationParams {
         if over.stop.is_some() {
             self.stop = over.stop.clone();
         }
-        if over.thinking.is_some() {
-            self.thinking = over.thinking.clone();
+        if let Some(over_thinking) = over.thinking.as_ref() {
+            match self.thinking.as_mut() {
+                Some(base_thinking) => base_thinking.merge_over(over_thinking),
+                None => self.thinking = Some(over_thinking.clone()),
+            }
         }
         if over.verbosity.is_some() {
             self.verbosity = over.verbosity;
@@ -733,15 +723,15 @@ mod tests {
     }
 
     #[test]
-    fn generation_camel_case_aliases() {
+    fn generation_snake_case_keys() {
         let params: LlmGenerationParams = serde_json::from_value(serde_json::json!({
-            "topP": 0.9,
-            "topK": 40,
-            "maxTokens": 1024,
-            "toolChoice": {"mode": "auto"},
-            "parallelToolCalls": false,
-            "serviceTier": "auto",
-            "frequencyPenalty": 0.5,
+            "top_p": 0.9,
+            "top_k": 40,
+            "max_tokens": 1024,
+            "tool_choice": {"mode": "auto"},
+            "parallel_tool_calls": false,
+            "service_tier": "auto",
+            "frequency_penalty": 0.5,
         }))
         .unwrap();
         assert_eq!(params.top_p, Some(0.9));
@@ -768,5 +758,66 @@ mod tests {
         assert_eq!(base.temperature, Some(0.2));
         assert_eq!(base.max_tokens, Some(100));
         assert_eq!(base.verbosity, Some(Verbosity::Low));
+    }
+
+    #[test]
+    fn thinking_merge_is_field_level_and_level_clears_budget() {
+        let mut sampling = HashMap::new();
+        sampling.insert("low".to_string(), serde_json::json!({"top_p": 0.5}));
+        let mut base = LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                budget_tokens: Some(4096),
+                include_thoughts: Some(true),
+                sampling_by_level: Some(sampling),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let over = LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                level: Some(ThinkingLevel::High),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        base.merge_over(&over);
+        let thinking = base.thinking.expect("thinking present");
+        assert_eq!(thinking.level, Some(ThinkingLevel::High));
+        // The level mode clears the base budget; untouched fields survive.
+        assert_eq!(thinking.budget_tokens, None);
+        assert_eq!(thinking.include_thoughts, Some(true));
+        assert!(thinking.sampling_by_level.is_some());
+    }
+
+    #[test]
+    fn thinking_merge_budget_clears_level_and_maps_merge_per_key() {
+        let mut base_map = HashMap::new();
+        base_map.insert("low".to_string(), Some(serde_json::json!("low-v")));
+        base_map.insert("high".to_string(), Some(serde_json::json!("high-v")));
+        let mut base = LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                level: Some(ThinkingLevel::Low),
+                value_map: Some(base_map),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut over_map = HashMap::new();
+        over_map.insert("high".to_string(), None);
+        let over = LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                budget_tokens: Some(2048),
+                value_map: Some(over_map),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        base.merge_over(&over);
+        let thinking = base.thinking.expect("thinking present");
+        assert_eq!(thinking.level, None);
+        assert_eq!(thinking.budget_tokens, Some(2048));
+        let map = thinking.value_map.expect("value map present");
+        assert_eq!(map.get("low"), Some(&Some(serde_json::json!("low-v"))));
+        assert_eq!(map.get("high"), Some(&None));
     }
 }

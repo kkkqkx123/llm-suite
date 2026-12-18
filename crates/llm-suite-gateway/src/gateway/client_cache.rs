@@ -135,7 +135,7 @@ fn auth_fingerprint(profile: &LlmProfile) -> String {
         }
         None => mix(b"no-base"),
     }
-    if let Some(headers) = profile.custom_headers.as_ref() {
+    if let Some(headers) = profile.headers.as_ref() {
         let mut keys: Vec<&String> = headers.keys().collect();
         keys.sort();
         mix(b"headers");
@@ -273,7 +273,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -281,8 +281,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -343,13 +341,13 @@ mod tests {
         let mut rotated = base.clone();
         let mut headers = std::collections::HashMap::new();
         headers.insert("x-api-key".to_string(), serde_json::json!("old"));
-        rotated.custom_headers = Some(headers.clone());
+        rotated.headers = Some(headers.clone());
         let key_base = client_cache_key(&base);
 
         let mut changed = base.clone();
         let mut headers2 = headers;
         headers2.insert("x-api-key".to_string(), serde_json::json!("new"));
-        changed.custom_headers = Some(headers2);
+        changed.headers = Some(headers2);
         assert_ne!(
             key_base,
             client_cache_key(&changed),
@@ -360,7 +358,7 @@ mod tests {
         let mut added = base.clone();
         let mut h = std::collections::HashMap::new();
         h.insert("x-extra".to_string(), serde_json::json!(42));
-        added.custom_headers = Some(h);
+        added.headers = Some(h);
         assert_ne!(key_base, client_cache_key(&added));
     }
 
@@ -370,13 +368,13 @@ mod tests {
         let mut headers = std::collections::HashMap::new();
         headers.insert("b".to_string(), serde_json::json!("2"));
         headers.insert("a".to_string(), serde_json::json!("1"));
-        a.custom_headers = Some(headers);
+        a.headers = Some(headers);
 
         let mut b = test_profile();
         let mut headers2 = std::collections::HashMap::new();
         headers2.insert("a".to_string(), serde_json::json!("1"));
         headers2.insert("b".to_string(), serde_json::json!("2"));
-        b.custom_headers = Some(headers2);
+        b.headers = Some(headers2);
 
         assert_eq!(client_cache_key(&a), client_cache_key(&b));
     }

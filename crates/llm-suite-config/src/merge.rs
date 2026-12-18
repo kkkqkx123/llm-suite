@@ -1,20 +1,15 @@
-use llm_suite_types::llm::{
-    LlmProfile, LlmRequest, ToolCallProtocol, ToolCallProtocolViolationPolicy,
-    DEFAULT_TOOL_CALL_PROTOCOL_POLICY,
-};
+use llm_suite_types::llm::{LlmProfile, LlmRequest};
 
 use llm_suite_codec::error::{LlmError, LlmResult};
 
 /// Single-point merge of profile defaults with request overrides:
-/// - `parameters`: request wins per key, profile fills the rest
 /// - `tool_call_protocol`: request wins, otherwise the profile default
-/// - `locked_tool_call_protocol`: always wins when present, governed by the
-///   violation policy (fail / warn / auto-convert / ignore)
+/// - `locked_tool_call_protocol`: always wins when present; a conflicting
+///   attempted protocol is a hard error, never converted or ignored
+/// - `request_limits`: request wins wholesale, otherwise the profile value
 ///
-/// Pipeline contract: this is the only raw key-merge site. Typed generation
-/// normalization happens exactly once downstream in
-/// `generation::resolve_generation` (invoked by codecs); no other layer
-/// merges legacy parameter keys.
+/// Typed generation merges downstream in `generation::resolve_generation`
+/// (invoked by codecs); this layer carries no sampling parameters.
 pub fn merge_request(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<LlmRequest> {
     let mut effective = request.clone();
 
@@ -27,34 +22,19 @@ pub fn merge_request(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<Ll
 
     if let Some(locked) = effective.locked_tool_call_protocol.clone() {
         if let Some(attempted) = effective.tool_call_protocol {
-            // Compatible formats (e.g. both JSON-based) proceed silently;
-            // a genuine protocol conflict is governed by the policy.
-            if attempted != locked.format && !attempted.is_compatible_with(&locked.format) {
-                let policy = effective
-                    .violation_policy
-                    .clone()
-                    .unwrap_or(DEFAULT_TOOL_CALL_PROTOCOL_POLICY);
-                handle_protocol_violation(
-                    request,
-                    profile,
-                    &locked.format,
-                    attempted,
-                    policy.clone(),
-                )?;
-                if policy == ToolCallProtocolViolationPolicy::AutoConvert {
-                    effective.protocol_auto_converted = Some(true);
-                }
+            if attempted != locked.format {
+                return Err(LlmError::ConfigError(format!(
+                    "Tool call protocol conflict: locked \"{}\" but profile \"{}\" attempted \"{}\"",
+                    locked.format, profile.id, attempted
+                )));
             }
         }
         effective.tool_call_protocol = Some(locked.format);
     }
 
-    let merged = llm_suite_codec::codecs::helpers::merge_parameters(profile, &effective.parameters);
-    effective.parameters = if merged.is_empty() {
-        None
-    } else {
-        Some(serde_json::Value::Object(merged.into_iter().collect()))
-    };
+    if effective.request_limits.is_none() {
+        effective.request_limits.clone_from(&profile.request_limits);
+    }
 
     // WebSocket lane default: a request that pins no `conversation.stream_id`
     // inherits the profile's default lane. Everything else in `conversation`
@@ -69,43 +49,4 @@ pub fn merge_request(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<Ll
     }
 
     Ok(effective)
-}
-
-fn handle_protocol_violation(
-    request: &LlmRequest,
-    profile: &LlmProfile,
-    locked: &ToolCallProtocol,
-    attempted: ToolCallProtocol,
-    policy: ToolCallProtocolViolationPolicy,
-) -> LlmResult<()> {
-    match policy {
-        ToolCallProtocolViolationPolicy::Fail => Err(LlmError::ConfigError(format!(
-            "Tool call protocol conflict: locked \"{}\" but profile \"{}\" attempted \"{}\". Execution interrupted per fail policy.",
-            locked, profile.id, attempted
-        ))),
-        ToolCallProtocolViolationPolicy::Warn => {
-            tracing::warn!(
-                profile_id = %profile.id,
-                locked_format = %locked,
-                attempted_format = %attempted,
-                execution_id = ?request.execution_id,
-                "Tool call protocol violation detected, using the locked format"
-            );
-            Ok(())
-        }
-        ToolCallProtocolViolationPolicy::AutoConvert => {
-            tracing::info!(
-                profile_id = %profile.id,
-                locked_format = %locked,
-                attempted_format = %attempted,
-                execution_id = ?request.execution_id,
-                "Auto-converting tool call protocol to locked format"
-            );
-            Ok(())
-        }
-        ToolCallProtocolViolationPolicy::Ignore => {
-            // Silently use the locked protocol
-            Ok(())
-        }
-    }
 }

@@ -2,9 +2,23 @@ use crate::error::{LlmError, LlmResult};
 use llm_suite_types::llm::generation::LlmGenerationParams;
 use llm_suite_types::llm::LlmFormat;
 
-pub const ANTHROPIC_DEFAULT_MAX_TOKENS: u32 = 4096;
-
 pub fn validate_generation(params: &LlmGenerationParams, format: &LlmFormat) -> LlmResult<()> {
+    if matches!(format, LlmFormat::Anthropic) && params.max_tokens.is_none() {
+        return Err(LlmError::ConfigError(
+            "Anthropic profiles must set generation.max_tokens explicitly".to_string(),
+        ));
+    }
+    if let Some(ref format_params) = params.response_format {
+        if matches!(
+            format_params.kind,
+            Some(llm_suite_types::llm::generation::ResponseFormatKind::JsonSchema)
+        ) && (format_params.name.is_none() || format_params.schema.is_none())
+        {
+            return Err(LlmError::ConfigError(
+                "json_schema response format requires an explicit name and schema".to_string(),
+            ));
+        }
+    }
     if let Some(ref thinking) = params.thinking {
         if matches!(format, LlmFormat::GeminiNative)
             && thinking.level.is_some()

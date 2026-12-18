@@ -92,7 +92,6 @@ pub(super) fn attach_ws(
         endpoint = config.endpoint.as_str(),
         rotate_after_secs = config.rotate_after.as_secs(),
         lane_budget = config.limit.named,
-        fallback_to_http = ws.falls_back_to_http(),
         tls_verify = matches!(tls, TlsPolicy::Verify),
         "profile routed over the WebSocket transport"
     );
@@ -103,7 +102,6 @@ pub(super) fn attach_ws(
         // all agree on what "one profile" means.
         client_cache_key(profile),
         config,
-        ws.falls_back_to_http(),
     )
     .with_options(WsOptions { tls });
     Ok(client.with_ws(connector))
@@ -174,22 +172,18 @@ fn probe_request(profile: &LlmProfile) -> LlmRequest {
             thinking_signature: None,
             metadata: None,
         }],
-        parameters: None,
+        request_limits: None,
         generation: None,
         tools: None,
         tool_call_protocol: None,
         locked_tool_call_protocol: None,
-        violation_policy: None,
         execution_id: None,
         stream: None,
         dead_loop_detection: None,
-        protocol_auto_converted: None,
         timeout_ms: None,
         prompt_caching: None,
         token_estimation: None,
         cached_content: None,
-        max_retries: None,
-        retry_delay_ms: None,
         extra_headers: None,
         conversation: None,
     }
@@ -303,7 +297,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -311,8 +305,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,

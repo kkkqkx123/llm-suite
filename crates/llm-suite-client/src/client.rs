@@ -117,15 +117,14 @@ impl LlmClientImpl {
         Duration::from_secs(self.profile.timeout.unwrap_or(60))
     }
 
-    /// Retry policy for one request: per-request overrides win over the
-    /// profile defaults for that call only. A request without overrides
-    /// behaves exactly like the legacy profile-only policy.
-    fn retry_policy_for(&self, request: &LlmRequest) -> RetryPolicy {
+    /// Retry policy for one request, taken from the profile. Registered
+    /// profiles always carry explicit values (filled once at gateway
+    /// registration); an unregistered bare profile retries zero times
+    /// rather than silently inheriting a guessed budget.
+    fn retry_policy_for(&self, _request: &LlmRequest) -> RetryPolicy {
         RetryPolicy {
-            max_retries: request.max_retries.unwrap_or_else(|| self.max_retries()),
-            base_delay_ms: request
-                .retry_delay_ms
-                .unwrap_or_else(|| self.profile.retry_delay.unwrap_or(1000)),
+            max_retries: self.max_retries(),
+            base_delay_ms: self.profile.retry_delay.unwrap_or(0),
             exponential_backoff: true,
         }
     }
@@ -167,7 +166,7 @@ impl LlmClientImpl {
     }
 
     fn max_retries(&self) -> u32 {
-        self.profile.max_retries.unwrap_or(3)
+        self.profile.max_retries.unwrap_or(0)
     }
 
     fn map_timeout_result<T>(
@@ -240,13 +239,6 @@ fn retry_after_header(response: &reqwest::Response) -> Option<String> {
 /// no lane was granted. A close after `response.create` is *not* in this set —
 /// the server is already generating, so a second HTTP attempt would duplicate
 /// the call and its cost.
-#[cfg(feature = "ws")]
-fn is_pre_send_failure(error: &LlmError) -> bool {
-    matches!(
-        error,
-        LlmError::WsConnect(_) | LlmError::WsLaneLimitReached | LlmError::ProxyError(_)
-    )
-}
 
 impl LlmClientImpl {
     async fn generate_inner(
@@ -309,20 +301,7 @@ impl LlmClientImpl {
                 .await
             {
                 Ok(stream) => return Ok(stream),
-                Err(error) => {
-                    // Fallback is only safe before anything reached the
-                    // server. Once `response.create` is written, retrying over
-                    // HTTP would bill the caller for two generations.
-                    if connector.falls_back_to_http() && is_pre_send_failure(&error) {
-                        tracing::warn!(
-                            profile_id = self.profile.id.as_str(),
-                            error = %error,
-                            "websocket unavailable, falling back to HTTP for this turn"
-                        );
-                    } else {
-                        return Err(error);
-                    }
-                }
+                Err(error) => return Err(error),
             }
         }
 
@@ -639,7 +618,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -647,8 +626,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -776,17 +753,17 @@ mod tests {
     }
 
     #[test]
-    fn retry_parameters_use_defaults_and_overrides() {
+    fn retry_policy_comes_from_the_profile_only() {
         let bare_request = test_request("p1");
         let client = LlmClientImpl::new(
             reqwest::Client::new(),
             llm_suite_codec::create_codec(&LlmFormat::OpenaiChat).unwrap(),
             profile("p1"),
         );
-        assert_eq!(client.max_retries(), 3);
+        assert_eq!(client.max_retries(), 0);
         let policy = client.retry_policy_for(&bare_request);
-        assert_eq!(policy.max_retries, 3);
-        assert_eq!(policy.base_delay_ms, 1000);
+        assert_eq!(policy.max_retries, 0);
+        assert_eq!(policy.base_delay_ms, 0);
         assert!(policy.exponential_backoff);
 
         let mut p = profile("p1");
@@ -802,29 +779,6 @@ mod tests {
         assert_eq!(policy.max_retries, 5);
         assert_eq!(policy.base_delay_ms, 250);
         assert!(policy.exponential_backoff);
-    }
-
-    #[test]
-    fn per_request_retry_overrides_win_over_profile() {
-        let mut p = profile("p1");
-        p.max_retries = Some(5);
-        p.retry_delay = Some(250);
-        let client = LlmClientImpl::new(
-            reqwest::Client::new(),
-            llm_suite_codec::create_codec(&LlmFormat::OpenaiChat).unwrap(),
-            p,
-        );
-        let mut request = test_request("p1");
-        request.max_retries = Some(1);
-        request.retry_delay_ms = Some(50);
-        let policy = client.retry_policy_for(&request);
-        assert_eq!(policy.max_retries, 1);
-        assert_eq!(policy.base_delay_ms, 50);
-
-        let bare = test_request("p1");
-        let fallback = client.retry_policy_for(&bare);
-        assert_eq!(fallback.max_retries, 5);
-        assert_eq!(fallback.base_delay_ms, 250);
     }
 
     #[test]
@@ -896,22 +850,18 @@ mod tests {
             conversation: None,
             profile_id: profile_id.to_string(),
             messages: Vec::new(),
-            parameters: None,
+            request_limits: None,
             generation: None,
             tools: None,
             tool_call_protocol: None,
             locked_tool_call_protocol: None,
-            violation_policy: None,
             execution_id: None,
             stream: None,
             dead_loop_detection: None,
-            protocol_auto_converted: None,
             timeout_ms: None,
             prompt_caching: None,
             token_estimation: None,
             cached_content: None,
-            max_retries: None,
-            retry_delay_ms: None,
             extra_headers: None,
         }
     }

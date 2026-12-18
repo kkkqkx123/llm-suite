@@ -78,7 +78,6 @@ pub fn build_body(request: &LlmRequest, profile: &LlmProfile) -> LlmResult<serde
 
     // Untyped provider options (`safetySettings`, `labels`, …) reach the
     // request body like they do in the other formats.
-    super::super::shared::merge_and_apply_params(&mut body, profile, &request.parameters);
 
     super::super::shared::apply_custom_body(&mut body, profile);
 
@@ -249,7 +248,11 @@ mod tests {
 
         let req = request(
             vec![],
-            Some(serde_json::json!({"temperature": 0.2, "max_tokens": 128})),
+            Some(llm_suite_types::llm::generation::LlmGenerationParams {
+                temperature: Some(0.2),
+                max_tokens: Some(128),
+                ..Default::default()
+            }),
         );
         let body = build_body(&req, &profile()).expect("must build");
         assert_eq!(
@@ -281,12 +284,13 @@ mod tests {
     }
 
     #[test]
-    fn untyped_provider_options_reach_the_request_body() {
-        let mut req = request(vec![], None);
-        req.parameters = Some(serde_json::json!({
+    fn custom_body_provider_options_reach_the_request_body() {
+        let req = request(vec![], None);
+        let mut prof = profile();
+        prof.custom_body = Some(serde_json::json!({
             "safetySettings": [{"category": "HARM_CATEGORY_HATE_SPEECH"}]
         }));
-        let body = build_body(&req, &profile()).expect("must build");
+        let body = build_body(&req, &prof).expect("must build");
         assert_eq!(
             body["safetySettings"][0]["category"],
             serde_json::json!("HARM_CATEGORY_HATE_SPEECH")
@@ -294,15 +298,16 @@ mod tests {
     }
 
     #[test]
-    fn the_official_generation_config_block_is_parsed_not_overwritten() {
-        let mut req = request(vec![], None);
-        req.parameters = Some(serde_json::json!({
-            "generationConfig": {
-                "temperature": 0.4,
-                "maxOutputTokens": 256,
-                "stopSequences": ["END"]
-            }
-        }));
+    fn typed_generation_reaches_the_generation_config_block() {
+        let req = request(
+            vec![],
+            Some(llm_suite_types::llm::generation::LlmGenerationParams {
+                temperature: Some(0.4),
+                max_tokens: Some(256),
+                stop: Some(vec!["END".to_string()]),
+                ..Default::default()
+            }),
+        );
         let body = build_body(&req, &profile()).expect("must build");
         assert_eq!(
             body["generationConfig"]["temperature"],
@@ -326,12 +331,20 @@ mod tests {
     fn the_generation_members_never_reach_the_request_envelope() {
         // The generation members belong inside `generationConfig`; at the
         // top level the API rejects them as unknown fields.
-        let mut req = request(vec![], None);
-        req.parameters = Some(serde_json::json!({
-            "responseMimeType": "application/json",
-            "responseSchema": {"type": "object"},
-            "candidateCount": 2
-        }));
+        let req = request(
+            vec![],
+            Some(llm_suite_types::llm::generation::LlmGenerationParams {
+                response_format: Some(llm_suite_types::llm::generation::LlmResponseFormat {
+                    kind: Some(
+                        llm_suite_types::llm::generation::ResponseFormatKind::JsonSchema,
+                    ),
+                    name: Some("answer".to_string()),
+                    schema: Some(serde_json::json!({"type": "object"})),
+                    strict: None,
+                }),
+                ..Default::default()
+            }),
+        );
         let body = build_body(&req, &profile()).expect("must build");
         for key in ["responseMimeType", "responseSchema", "candidateCount"] {
             assert!(body.get(key).is_none(), "`{key}` must not leak: {body}");

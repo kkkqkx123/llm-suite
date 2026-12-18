@@ -73,13 +73,12 @@ pub fn build_post_json_request(
 /// Apply authentication, identity, custom headers and query parameters to
 /// the request.
 ///
-/// Auth type resolution: `profile.auth_type` wins when set ("native" /
-/// "bearer" / "x-api-key" / "x-goog-api-key"), otherwise `default_auth` is
-/// used. "native" maps to the format-specific header (x-api-key for Anthropic,
-/// x-goog-api-key for Gemini native, Bearer otherwise).
+/// Auth header shape is format-determined: `default_auth` is the codec's
+/// declared shape ("native" maps to the format-specific header: x-api-key
+/// for Anthropic, x-goog-api-key for Gemini native, Bearer otherwise).
 ///
 /// Header precedence per name: identity defaults (`User-Agent` /
-/// `HTTP-Referer` / `X-Title`) first, then `headers`, then `custom_headers`.
+/// `HTTP-Referer` / `X-Title`) first, then `headers`.
 /// Headers are written once per name: `reqwest` appends duplicate header
 /// values instead of replacing them, so every layer merges into a single
 /// table before it is set. Per-request `LlmRequest.extra_headers` are
@@ -92,7 +91,7 @@ pub fn apply_auth_and_headers(
     let mut builder = req_builder;
 
     if let Some(api_key) = &profile.api_key {
-        let auth_type = profile.auth_type.as_deref().unwrap_or(default_auth);
+        let auth_type = default_auth;
         match auth_type {
             "native" => match profile.format {
                 llm_suite_types::llm::LlmFormat::Anthropic => {
@@ -133,8 +132,8 @@ pub fn apply_auth_and_headers(
 
 /// The profile headers as a single name → value table.
 ///
-/// Layering per name: identity defaults first, then `headers`, then
-/// `custom_headers` (most explicit wins). The request must carry exactly one
+/// Layering per name: identity defaults first, then `headers`
+/// (most explicit wins). The request must carry exactly one
 /// value per header name.
 fn merged_profile_headers(profile: &LlmProfile) -> Vec<(String, String)> {
     let mut merged: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
@@ -151,11 +150,6 @@ fn merged_profile_headers(profile: &LlmProfile) -> Vec<(String, String)> {
     }
     if let Some(headers) = &profile.headers {
         for (key, value) in headers {
-            merged.insert(key.clone(), value.as_str().unwrap_or("").to_string());
-        }
-    }
-    if let Some(custom_headers) = &profile.custom_headers {
-        for (key, value) in custom_headers {
             merged.insert(key.clone(), value.as_str().unwrap_or("").to_string());
         }
     }
@@ -225,7 +219,7 @@ mod tests {
     fn native_auth_uses_provider_header() {
         let req =
             reqwest::Client::new().request(reqwest::Method::POST, "https://example.com/messages");
-        let req = apply_auth_and_headers(req, &profile_with(Some("native")), "bearer")
+        let req = apply_auth_and_headers(req, &profile_with(), "native")
             .build()
             .unwrap();
         assert_eq!(
@@ -240,7 +234,7 @@ mod tests {
     fn bearer_auth_overrides_default() {
         let req =
             reqwest::Client::new().request(reqwest::Method::POST, "https://example.com/messages");
-        let req = apply_auth_and_headers(req, &profile_with(Some("bearer")), "x-api-key")
+        let req = apply_auth_and_headers(req, &profile_with(), "bearer")
             .build()
             .unwrap();
         assert!(req.headers().get("x-api-key").is_none());
@@ -254,7 +248,7 @@ mod tests {
     fn custom_headers_and_query_params_are_applied() {
         let req =
             reqwest::Client::new().request(reqwest::Method::POST, "https://example.com/messages");
-        let req = apply_auth_and_headers(req, &profile_with(None), "bearer")
+        let req = apply_auth_and_headers(req, &profile_with(), "bearer")
             .build()
             .unwrap();
         assert_eq!(req.headers().get("x-custom").unwrap(), "v1");
@@ -263,7 +257,7 @@ mod tests {
 
     #[test]
     fn identity_headers_are_injected_once() {
-        let mut profile = profile_with(None);
+        let mut profile = profile_with();
         profile.identity = Some(llm_suite_types::llm::LlmIdentity {
             user_agent: Some("my-app/1.0".to_string()),
             app_name: Some("my app".to_string()),
@@ -284,13 +278,13 @@ mod tests {
 
     #[test]
     fn custom_headers_win_over_identity_defaults() {
-        let mut profile = profile_with(None);
+        let mut profile = profile_with();
         profile.identity = Some(llm_suite_types::llm::LlmIdentity {
             user_agent: Some("identity/1.0".to_string()),
             app_name: None,
             app_url: None,
         });
-        profile.custom_headers = Some(
+        profile.headers = Some(
             [("User-Agent".to_string(), serde_json::json!("explicit/2.0"))]
                 .into_iter()
                 .collect(),
@@ -317,7 +311,7 @@ mod tests {
     fn absent_identity_sends_no_identity_header() {
         let req =
             reqwest::Client::new().request(reqwest::Method::POST, "https://example.com/messages");
-        let req = apply_auth_and_headers(req, &profile_with(None), "bearer")
+        let req = apply_auth_and_headers(req, &profile_with(), "bearer")
             .build()
             .unwrap();
         assert!(req.headers().get("User-Agent").is_none());
@@ -327,19 +321,11 @@ mod tests {
 
     #[test]
     fn a_header_name_is_written_once() {
-        let mut profile = profile_with(None);
+        let mut profile = profile_with();
         profile.headers = Some(
             [("x-dup".to_string(), serde_json::json!("from-headers"))]
                 .into_iter()
                 .collect(),
-        );
-        profile.custom_headers = Some(
-            [(
-                "x-dup".to_string(),
-                serde_json::json!("from-custom-headers"),
-            )]
-            .into_iter()
-            .collect(),
         );
         let req =
             reqwest::Client::new().request(reqwest::Method::POST, "https://example.com/messages");
@@ -354,7 +340,7 @@ mod tests {
             .collect();
         assert_eq!(
             values,
-            vec!["from-custom-headers"],
+            vec!["from-headers"],
             "a header name must carry exactly one value"
         );
     }

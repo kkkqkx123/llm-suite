@@ -3,29 +3,21 @@ use llm_suite_types::llm::generation::LlmGenerationParams;
 use llm_suite_types::llm::{LlmProfile, LlmRequest};
 
 pub mod emit;
-pub mod parse;
 pub mod validate;
 
 pub use emit::{
-    apply_anthropic, apply_compat_strict, apply_gemini_generation_config, apply_openai_chat,
-    apply_openai_responses, gemini_schema_value, gemini_tool_config,
+    apply_anthropic, apply_gemini_generation_config, apply_openai_chat, apply_openai_responses,
+    gemini_schema_value, gemini_tool_config,
 };
-pub use parse::{is_typed_param_key, parse_legacy_generation};
-pub use validate::{validate_generation, ANTHROPIC_DEFAULT_MAX_TOKENS};
+pub use validate::validate_generation;
 
 pub fn resolve_generation(
     profile: &LlmProfile,
     request: &LlmRequest,
 ) -> LlmResult<LlmGenerationParams> {
     let mut resolved = LlmGenerationParams::default();
-    if let Some(ref legacy) = profile.parameters {
-        resolved.merge_over(&parse::parse_legacy_generation(legacy));
-    }
     if let Some(ref typed) = profile.generation {
         resolved.merge_over(typed);
-    }
-    if let Some(ref legacy) = request.parameters {
-        resolved.merge_over(&parse::parse_legacy_generation(legacy));
     }
     if let Some(ref typed) = request.generation {
         resolved.merge_over(typed);
@@ -36,25 +28,28 @@ pub fn resolve_generation(
         }
     }
     validate::validate_generation(&resolved, &profile.format)?;
-    // Authoritative support check: when the host enriched the profile
-    // with its effective thinking levels, a requested level outside that
-    // set fails here with the supported list instead of surfacing as a
-    // provider rejection mid-flight. The check reads the profile field
-    // only — a request-carried declaration cannot widen support.
-    if !profile.supported_thinking_levels.is_empty() {
-        if let Some(level) = resolved.thinking_level() {
-            if !profile.supported_thinking_levels.contains(&level) {
-                let supported = profile
-                    .supported_thinking_levels
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                return Err(crate::error::LlmError::ConfigError(format!(
-                    "thinking level '{level}' is not supported by profile '{}'; supported: {supported}",
-                    profile.id
-                )));
-            }
+    // Authoritative support check: the effective support set is the
+    // host-stamped list when present, otherwise the wire-capable set
+    // derived from this profile. A requested level outside the set fails
+    // here instead of surfacing as a provider rejection mid-flight. The
+    // check reads the profile only — a request-carried declaration
+    // cannot widen support.
+    let supported_levels = if profile.supported_thinking_levels.is_empty() {
+        llm_suite_types::llm::generation::effective_thinking_support(profile, None)
+    } else {
+        profile.supported_thinking_levels.clone()
+    };
+    if let Some(level) = resolved.thinking_level() {
+        if !supported_levels.contains(&level) {
+            let supported = supported_levels
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(crate::error::LlmError::ConfigError(format!(
+                "thinking level '{level}' is not supported by profile '{}'; supported: {supported}",
+                profile.id
+            )));
         }
     }
     Ok(resolved)
@@ -72,7 +67,6 @@ mod tests {
     fn profile_with(
         format: LlmFormat,
         generation: Option<LlmGenerationParams>,
-        parameters: Option<serde_json::Value>,
     ) -> LlmProfile {
         LlmProfile {
             ws: None,
@@ -84,16 +78,14 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters,
             generation,
+            request_limits: None,
             timeout: None,
             max_retries: None,
             retry_delay: None,
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -113,67 +105,30 @@ mod tests {
         }
     }
 
-    fn request_with(
-        generation: Option<LlmGenerationParams>,
-        parameters: Option<serde_json::Value>,
-    ) -> LlmRequest {
+    fn request_with(generation: Option<LlmGenerationParams>) -> LlmRequest {
         LlmRequest {
             conversation: None,
             profile_id: "p1".to_string(),
             messages: Vec::new(),
-            parameters,
+            request_limits: None,
             generation,
             tools: None,
             tool_call_protocol: None,
             locked_tool_call_protocol: None,
-            violation_policy: None,
             execution_id: None,
             stream: None,
             dead_loop_detection: None,
-            protocol_auto_converted: None,
             timeout_ms: None,
             prompt_caching: None,
             token_estimation: None,
             cached_content: None,
-            max_retries: None,
-            retry_delay_ms: None,
             extra_headers: None,
         }
     }
 
     #[test]
-    fn legacy_camel_case_keys_are_normalized() {
-        let legacy = serde_json::json!({
-            "maxTokens": 512,
-            "topP": 0.9,
-            "reasoningEffort": "high",
-            "verbosity": "low",
-        });
-        let parsed = parse_legacy_generation(&legacy);
-        assert_eq!(parsed.max_tokens, Some(512));
-        assert_eq!(parsed.top_p, Some(0.9));
-        assert_eq!(parsed.thinking_level(), Some(ThinkingLevel::High));
-        assert_eq!(parsed.verbosity, Some(Verbosity::Low));
-    }
-
-    #[test]
-    fn typed_generation_wins_over_legacy() {
-        let profile = profile_with(
-            LlmFormat::OpenaiChat,
-            Some(LlmGenerationParams {
-                temperature: Some(0.2),
-                ..Default::default()
-            }),
-            Some(serde_json::json!({"temperature": 0.9, "maxTokens": 100})),
-        );
-        let resolved = resolve_generation(&profile, &request_with(None, None)).unwrap();
-        assert_eq!(resolved.temperature, Some(0.2));
-        assert_eq!(resolved.max_tokens, Some(100));
-    }
-
-    #[test]
     fn anthropic_thinking_budget_is_validated() {
-        let profile = profile_with(LlmFormat::Anthropic, None, None);
+        let profile = profile_with(LlmFormat::Anthropic, None);
         let request = request_with(
             Some(LlmGenerationParams {
                 max_tokens: Some(1000),
@@ -183,7 +138,6 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            None,
         );
         assert!(resolve_generation(&profile, &request).is_err());
     }
@@ -243,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_chat_legacy_max_tokens_field_is_opt_in() {
+    fn openai_chat_explicit_max_tokens_field_is_opt_in() {
         let mut body = serde_json::json!({"model": "local-model"});
         apply_openai_chat(
             &mut body,
@@ -362,11 +316,11 @@ mod tests {
     }
 
     #[test]
-    fn openai_chat_json_schema_without_a_schema_stays_valid() {
+    fn openai_chat_json_schema_without_a_schema_is_rejected() {
         use llm_suite_types::llm::generation::LlmResponseFormat;
         use llm_suite_types::llm::generation::ResponseFormatKind;
         let mut body = serde_json::json!({"model": "gpt-4o"});
-        apply_openai_chat(
+        let error = apply_openai_chat(
             &mut body,
             &LlmGenerationParams {
                 response_format: Some(LlmResponseFormat {
@@ -378,24 +332,10 @@ mod tests {
                 ..Default::default()
             },
         )
-        .expect("generation must apply");
-        // The definition lives under `json_schema`; a bare `name` next to
-        // the type is not read by the API.
-        assert_eq!(
-            body["response_format"]["type"],
-            serde_json::json!("json_schema")
-        );
-        assert_eq!(
-            body["response_format"]["json_schema"]["name"],
-            serde_json::json!("resp")
-        );
-        assert_eq!(
-            body["response_format"]["json_schema"]["schema"],
-            serde_json::json!({"type": "object"})
-        );
-        assert!(body["response_format"].get("name").is_none());
+        .expect_err("a schema-less json_schema format must be rejected");
+        assert!(error.to_string().contains("explicit schema"), "{error}");
+        assert!(body.get("response_format").is_none());
     }
-
     #[test]
     fn the_anthropic_sampling_parameters_reach_the_request_body() {
         // The official SDK no longer types them, but the API still accepts
@@ -414,97 +354,6 @@ mod tests {
         assert_eq!(body["temperature"], serde_json::json!(0.2));
         assert_eq!(body["top_p"], serde_json::json!(0.9));
         assert_eq!(body["top_k"], serde_json::json!(40));
-    }
-
-    #[test]
-    fn the_gemini_generation_config_block_is_read() {
-        let legacy = serde_json::json!({
-            "generationConfig": {
-                "temperature": 0.4,
-                "topP": 0.8,
-                "topK": 20,
-                "maxOutputTokens": 256,
-                "stopSequences": ["END"],
-                "thinkingConfig": {"thinkingBudget": 1024, "includeThoughts": true},
-                "responseMimeType": "application/json",
-                "responseSchema": {"type": "object"}
-            }
-        });
-        let parsed = parse_legacy_generation(&legacy);
-        assert_eq!(parsed.temperature, Some(0.4));
-        assert_eq!(parsed.top_p, Some(0.8));
-        assert_eq!(parsed.top_k, Some(20));
-        assert_eq!(parsed.max_tokens, Some(256));
-        assert_eq!(parsed.stop, Some(vec!["END".to_string()]));
-        let thinking = parsed.thinking.expect("thinking must be read");
-        assert_eq!(thinking.budget_tokens, Some(1024));
-        assert_eq!(thinking.include_thoughts, Some(true));
-        let format = parsed.response_format.expect("format must be read");
-        assert_eq!(
-            format.kind,
-            Some(llm_suite_types::llm::generation::ResponseFormatKind::JsonSchema)
-        );
-        assert_eq!(format.schema, Some(serde_json::json!({"type": "object"})));
-    }
-
-    #[test]
-    fn the_outer_keys_win_over_the_gemini_generation_config_block() {
-        let legacy = serde_json::json!({
-            "temperature": 0.9,
-            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 256}
-        });
-        let parsed = parse_legacy_generation(&legacy);
-        assert_eq!(parsed.temperature, Some(0.9));
-        assert_eq!(parsed.max_tokens, Some(256));
-    }
-
-    #[test]
-    fn strict_markers_are_relaxed_only_when_the_endpoint_rejects_them() {
-        use llm_suite_types::llm::ProviderCompat;
-        let rejecting = ProviderCompat {
-            supports_strict_mode: Some(false),
-            ..Default::default()
-        };
-        let accepting = ProviderCompat {
-            supports_strict_mode: Some(true),
-            ..Default::default()
-        };
-        // Chat Completions shape.
-        let mut chat = serde_json::json!({
-            "response_format": {"type": "json_schema",
-                "json_schema": {"name": "r", "schema": {}, "strict": true}}
-        });
-        apply_compat_strict(&mut chat, Some(&rejecting));
-        assert_eq!(
-            chat["response_format"]["json_schema"]["strict"],
-            serde_json::json!(false)
-        );
-        let mut kept = chat.clone();
-        kept["response_format"]["json_schema"]["strict"] = serde_json::json!(true);
-        apply_compat_strict(&mut kept, Some(&accepting));
-        assert_eq!(
-            kept["response_format"]["json_schema"]["strict"],
-            serde_json::json!(true)
-        );
-        let mut silent = kept.clone();
-        apply_compat_strict(&mut silent, None);
-        assert_eq!(
-            silent["response_format"]["json_schema"]["strict"],
-            serde_json::json!(true)
-        );
-        // Responses shape.
-        let mut responses = serde_json::json!({
-            "text": {"format": {"type": "json_schema", "strict": true}}
-        });
-        apply_compat_strict(&mut responses, Some(&rejecting));
-        assert_eq!(
-            responses["text"]["format"]["strict"],
-            serde_json::json!(false)
-        );
-        // Bodies without a marker stay untouched.
-        let mut bare = serde_json::json!({"model": "m"});
-        apply_compat_strict(&mut bare, Some(&rejecting));
-        assert!(bare.get("response_format").is_none());
     }
 
     fn thinking_with_map(
@@ -544,7 +393,7 @@ mod tests {
 
     #[test]
     fn enriched_profile_rejects_level_outside_effective_support() {
-        let mut profile = profile_with(LlmFormat::OpenaiChat, None, None);
+        let mut profile = profile_with(LlmFormat::OpenaiChat, None);
         profile.supported_thinking_levels = vec![ThinkingLevel::None, ThinkingLevel::Low];
         let request = request_with(
             Some(LlmGenerationParams {
@@ -554,7 +403,6 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            None,
         );
         let error = resolve_generation(&profile, &request).expect_err("high is outside support");
         assert!(
@@ -571,12 +419,22 @@ mod tests {
                 }),
                 ..Default::default()
             }),
-            None,
         );
         assert!(resolve_generation(&profile, &widening).is_err());
-        // Unenriched profiles (empty list) keep the pre-existing behavior.
-        let unenriched = profile_with(LlmFormat::OpenaiChat, None, None);
+        // Unenriched profiles derive the wire-capable set on the spot:
+        // a wire-supported level still resolves, an unsupported one fails.
+        let unenriched = profile_with(LlmFormat::OpenaiChat, None);
         assert!(resolve_generation(&unenriched, &request).is_ok());
+        let mut gemini = profile_with(LlmFormat::GeminiNative, None);
+        gemini.supported_thinking_levels = Vec::new();
+        let xhigh = request_with(Some(LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                level: Some(ThinkingLevel::Xhigh),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        assert!(resolve_generation(&gemini, &xhigh).is_err());
     }
 
     #[test]

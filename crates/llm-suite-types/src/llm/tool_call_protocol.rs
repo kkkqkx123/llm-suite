@@ -16,16 +16,6 @@ impl ToolCallProtocol {
     /// All supported protocols in canonical (snake_case) order.
     pub const ALL: [Self; 4] = [Self::Native, Self::Xml, Self::JsonWrapped, Self::JsonRaw];
 
-    /// Whether two protocols can interoperate at runtime: identical protocols
-    /// always match, and the two JSON protocols are interchangeable (markers
-    /// may differ).
-    pub fn is_compatible_with(&self, other: &Self) -> bool {
-        self == other
-            || matches!(
-                (self, other),
-                (Self::JsonWrapped, Self::JsonRaw) | (Self::JsonRaw, Self::JsonWrapped)
-            )
-    }
 }
 
 impl FromStr for ToolCallProtocol {

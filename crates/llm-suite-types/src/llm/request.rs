@@ -23,20 +23,13 @@ pub struct DeadLoopDetectionConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolCallProtocolViolationPolicy {
-    Ignore,
-    Warn,
-    Fail,
-    AutoConvert,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LlmRequest {
     pub profile_id: String,
     pub messages: Vec<super::super::message::Message>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<serde_json::Value>,
+    /// Admission limits for this request; replaces the profile-level
+    /// limits wholesale when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_limits: Option<super::limits::LlmRequestLimits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation: Option<super::generation::LlmGenerationParams>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,17 +39,11 @@ pub struct LlmRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locked_tool_call_protocol: Option<super::tool_call_protocol::ToolCallProtocolConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub violation_policy: Option<ToolCallProtocolViolationPolicy>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dead_loop_detection: Option<DeadLoopDetectionConfig>,
-    /// Set by the gateway when a locked tool call protocol conflict was resolved
-    /// via the `auto_convert` policy; observed by codecs for observability.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub protocol_auto_converted: Option<bool>,
     /// Per-request wall-clock bound in milliseconds for the gateway call
     /// (covers the full transport retry chain of one generate). Callers
     /// derive it from node/agent execution config; absent means the client
@@ -78,16 +65,6 @@ pub struct LlmRequest {
     /// Honored by the Gemini native codec; ignored by other codecs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
-    /// Per-request retry budget override. Wins over `LlmProfile.max_retries`
-    /// for this call only; absent keeps the profile default (3). Consumed by
-    /// the client retry policy, so no codec change is needed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_retries: Option<u32>,
-    /// Per-request retry base delay in milliseconds. Wins over
-    /// `LlmProfile.retry_delay` for this call only; absent keeps the profile
-    /// default (1000ms). Consumed by the client retry policy.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry_delay_ms: Option<u64>,
     /// Per-request extra HTTP headers merged after the codec-built request
     /// (codec auth/profile/identity headers first). Wins per header name for
     /// this call only; non-string JSON values are rendered as empty strings

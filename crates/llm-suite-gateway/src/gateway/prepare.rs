@@ -103,9 +103,9 @@ impl LlmGateway {
 
     pub(super) fn resolve_profile(&self, profile_id: &str) -> LlmResult<LlmProfile> {
         if profile_id.is_empty() {
-            return self.profiles.get_default().ok_or_else(|| {
-                LlmError::ProfileNotFound("(default profile not registered)".to_string())
-            });
+            return Err(LlmError::ProfileNotFound(
+                "(empty profile id; no implicit default)".to_string(),
+            ));
         }
         self.profiles
             .get(profile_id)
@@ -120,19 +120,12 @@ fn auth_error(error: AuthError) -> LlmError {
     LlmError::ConfigError(error.to_string())
 }
 
-/// Enforce the reserved `request_limits` against the merged request before
-/// encoding. Limits come from the merged parameters so a request can narrow
-/// the profile bounds wholesale; violations fail before any transport work.
+/// Enforce the merged request limits before encoding; violations fail
+/// before any transport work. `merge_request` already folded the
+/// profile-level value in when the request carried none.
 fn enforce_request_limits(effective: &LlmRequest, profile: &LlmProfile) -> LlmResult<()> {
-    let limits =
-        llm_suite_types::llm::parse_request_limits(&effective.parameters).map_err(|reason| {
-            LlmError::ConfigError(format!(
-                "Profile '{}' has invalid request limits: {reason}",
-                profile.id
-            ))
-        })?;
-    if let Some(limits) = limits {
-        llm_suite_types::llm::check_request_limits(&limits, &effective.messages, &effective.tools)
+    if let Some(limits) = effective.request_limits.as_ref() {
+        llm_suite_types::llm::check_request_limits(limits, &effective.messages, &effective.tools)
             .map_err(|reason| {
                 LlmError::ConfigError(format!(
                     "Profile '{}' rejected the request: {reason}",

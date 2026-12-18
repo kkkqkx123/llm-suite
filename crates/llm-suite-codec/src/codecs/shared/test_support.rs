@@ -4,7 +4,7 @@ use llm_suite_types::llm::{LlmFormat, LlmProfile};
 
 /// A profile carrying an API key, custom headers and query parameters, used
 /// by the header and parameter merging tests.
-pub fn profile_with(auth_type: Option<&str>) -> LlmProfile {
+pub fn profile_with() -> LlmProfile {
     LlmProfile {
         ws: None,
         id: "p1".to_string(),
@@ -15,16 +15,14 @@ pub fn profile_with(auth_type: Option<&str>) -> LlmProfile {
         supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
-        parameters: None,
+        request_limits: None,
         generation: None,
         timeout: None,
         max_retries: None,
         retry_delay: None,
-        headers: None,
         metadata: None,
         tool_call_protocol: None,
-        auth_type: auth_type.map(String::from),
-        custom_headers: Some(
+        headers: Some(
             [("x-custom".to_string(), serde_json::json!("v1"))]
                 .into_iter()
                 .collect(),

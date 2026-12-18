@@ -1,7 +1,5 @@
 use crate::error::{LlmError, LlmResult};
-use llm_suite_types::llm::LlmProfile;
 use llm_suite_types::message::MessageContent;
-use std::collections::HashMap;
 
 /// An image reference resolved into a form a provider can carry on the wire.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -354,31 +352,6 @@ pub fn deep_merge(target: &serde_json::Value, source: &serde_json::Value) -> ser
     }
 }
 
-pub fn merge_parameters(
-    profile: &LlmProfile,
-    request_params: &Option<serde_json::Value>,
-) -> HashMap<String, serde_json::Value> {
-    let mut merged = HashMap::new();
-
-    if let Some(ref profile_params) = profile.parameters {
-        if let Some(obj) = profile_params.as_object() {
-            for (key, value) in obj {
-                merged.insert(key.clone(), value.clone());
-            }
-        }
-    }
-
-    if let Some(ref params) = request_params {
-        if let Some(obj) = params.as_object() {
-            for (key, value) in obj {
-                merged.insert(key.clone(), value.clone());
-            }
-        }
-    }
-
-    merged
-}
-
 pub fn build_auth_header(
     api_key: &Option<String>,
     native_header: &str,
@@ -397,47 +370,7 @@ pub fn build_bearer_header(api_key: &Option<String>) -> Option<(String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use llm_suite_types::llm::{LlmFormat, LlmProfile};
 
-    fn profile_with_params(params: Option<serde_json::Value>) -> LlmProfile {
-        LlmProfile {
-            ws: None,
-            id: "p1".to_string(),
-            name: "test".to_string(),
-            format: LlmFormat::OpenaiChat,
-            provider_id: None,
-            model: "gpt-4o".to_string(),
-            supported_thinking_levels: Vec::new(),
-            api_key: None,
-            base_url: None,
-            parameters: params,
-            generation: None,
-            timeout: None,
-            max_retries: None,
-            retry_delay: None,
-            headers: None,
-            metadata: None,
-            tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
-            custom_body: None,
-            custom_body_enabled: None,
-            query_params: None,
-            stream_options: None,
-            prompt_caching: None,
-            token_estimation: None,
-            context_window_size: None,
-            max_output_tokens: None,
-            proxy: None,
-            no_proxy: None,
-            circuit_breaker: None,
-            auth: None,
-            compat: None,
-            identity: None,
-            transport: None,
-            env: None,
-        }
-    }
 
     #[test]
     fn deep_merge_merges_objects_recursively() {
@@ -477,35 +410,6 @@ mod tests {
             deep_merge(&serde_json::json!([1]), &serde_json::json!({"o": 1})),
             serde_json::json!({"o": 1})
         );
-    }
-
-    #[test]
-    fn merge_parameters_request_wins_on_conflicts() {
-        let profile = profile_with_params(Some(serde_json::json!({
-            "temperature": 0.7,
-            "max_tokens": 100,
-        })));
-        let merged = merge_parameters(
-            &profile,
-            &Some(serde_json::json!({
-                "temperature": 0.2,
-                "extra": true,
-            })),
-        );
-        assert_eq!(merged["temperature"], serde_json::json!(0.2));
-        assert_eq!(merged["max_tokens"], serde_json::json!(100));
-        assert_eq!(merged["extra"], serde_json::json!(true));
-    }
-
-    #[test]
-    fn merge_parameters_handles_missing_and_non_object() {
-        let profile = profile_with_params(None);
-        assert!(merge_parameters(&profile, &None).is_empty());
-        assert!(merge_parameters(&profile, &Some(serde_json::json!("nope"))).is_empty());
-
-        let profile = profile_with_params(Some(serde_json::json!({"a": 1})));
-        let merged = merge_parameters(&profile, &Some(serde_json::json!("nope")));
-        assert_eq!(merged["a"], serde_json::json!(1));
     }
 
     #[test]

@@ -238,11 +238,7 @@ impl ModelCatalog {
                     path.as_deref(),
                 );
                 let mut request = self.client_for(definition, proxy_creds)?.get(&url);
-                request = apply_discovery_auth(
-                    request,
-                    definition.auth_type.as_deref().unwrap_or("native"),
-                    api_key,
-                );
+                request = apply_discovery_auth(request, &definition.format, api_key);
                 if let Some(headers) = definition.default_headers.as_ref() {
                     for (key, value) in headers {
                         request = request.header(key, value.as_str().unwrap_or(""));
@@ -280,11 +276,7 @@ impl ModelCatalog {
                     })?,
                     &url,
                 );
-                request = apply_discovery_auth(
-                    request,
-                    definition.auth_type.as_deref().unwrap_or("native"),
-                    api_key,
-                );
+                request = apply_discovery_auth(request, &definition.format, api_key);
                 if let Some(headers) = definition.default_headers.as_ref() {
                     for (key, value) in headers {
                         request = request.header(key, value.as_str().unwrap_or(""));
@@ -377,15 +369,17 @@ pub fn join_models_url(base_url: &str, api_version: Option<&str>, path: Option<&
 
 fn apply_discovery_auth(
     request: reqwest::RequestBuilder,
-    auth_type: &str,
+    format: &llm_suite_types::llm::LlmFormat,
     api_key: Option<&str>,
 ) -> reqwest::RequestBuilder {
     let Some(api_key) = api_key else {
         return request;
     };
-    match auth_type {
-        "x-api-key" => request.header("x-api-key", api_key),
-        "x-goog-api-key" => request.header("x-goog-api-key", api_key),
+    match format {
+        llm_suite_types::llm::LlmFormat::Anthropic => request.header("x-api-key", api_key),
+        llm_suite_types::llm::LlmFormat::GeminiNative => {
+            request.header("x-goog-api-key", api_key)
+        }
         _ => request.header("Authorization", format!("Bearer {api_key}")),
     }
 }

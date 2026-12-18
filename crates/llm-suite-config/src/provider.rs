@@ -85,23 +85,6 @@ pub fn apply_provider_defaults(
     providers: &ProviderDefinitionRegistry,
 ) -> LlmResult<LlmProfile> {
     let Some(provider_id) = profile.provider_id.clone() else {
-        // Standalone profiles carry no definition to merge, but the narrow
-        // auto-detection still applies so a directly configured local
-        // gateway keeps working without an explicit compat block.
-        if profile.compat.is_none() {
-            let detected = llm_suite_types::llm::ProviderCompat::detect(
-                profile.base_url.as_deref(),
-                &profile.format,
-            );
-            if !detected.is_empty() {
-                tracing::debug!(
-                    profile_id = profile.id.as_str(),
-                    base_url = profile.base_url.as_deref().unwrap_or(""),
-                    "auto-detected provider compat; explicit config wins"
-                );
-                profile.compat = Some(detected);
-            }
-        }
         return Ok(profile);
     };
     let definition = providers.get(&provider_id).ok_or_else(|| {
@@ -124,9 +107,6 @@ pub fn apply_provider_defaults(
     if profile.base_url.is_none() {
         profile.base_url = definition.base_url.clone();
     }
-    if profile.auth_type.is_none() {
-        profile.auth_type = definition.auth_type.clone();
-    }
     if profile.auth.is_none() {
         if let Some(auth_ref) = definition.auth.as_ref() {
             // The definition names the auth implementation owning the
@@ -145,9 +125,9 @@ pub fn apply_provider_defaults(
         profile.no_proxy = definition.no_proxy.clone();
     }
     if let Some(default_headers) = definition.default_headers.clone() {
-        let custom_headers = profile.custom_headers.get_or_insert_with(Default::default);
+        let headers = profile.headers.get_or_insert_with(Default::default);
         for (key, value) in default_headers {
-            custom_headers.entry(key).or_insert(value);
+            headers.entry(key).or_insert(value);
         }
     }
     if profile.compat.is_none() {
@@ -192,27 +172,6 @@ pub fn apply_provider_defaults(
             env.entry(key).or_insert(value);
         }
     }
-    if profile.compat.is_none() {
-        let detected = llm_suite_types::llm::ProviderCompat::detect(
-            profile
-                .base_url
-                .as_deref()
-                .or(definition.base_url.as_deref()),
-            &profile.format,
-        );
-        if !detected.is_empty() {
-            tracing::debug!(
-                profile_id = profile.id.as_str(),
-                base_url = profile
-                    .base_url
-                    .as_deref()
-                    .or(definition.base_url.as_deref())
-                    .unwrap_or(""),
-                "auto-detected provider compat; explicit config wins"
-            );
-            profile.compat = Some(detected);
-        }
-    }
     Ok(profile)
 }
 
@@ -239,7 +198,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -247,8 +206,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -275,7 +232,6 @@ mod tests {
             name: None,
             description: None,
             base_url: Some("https://api.acme.test".to_string()),
-            auth_type: Some("bearer".to_string()),
             default_headers: Some(
                 [("x-tenant".to_string(), serde_json::json!("t1"))]
                     .into_iter()
@@ -328,14 +284,13 @@ mod tests {
             Some("https://override.test"),
             "explicit profile values win"
         );
-        assert_eq!(merged.auth_type.as_deref(), Some("bearer"));
         assert_eq!(merged.proxy.as_deref(), Some("http://proxy.acme.test:8080"));
         assert_eq!(
             merged.no_proxy.as_deref(),
             Some(vec!["internal.acme.test".to_string()]).as_deref()
         );
         assert_eq!(
-            merged.custom_headers.as_ref().unwrap().get("x-tenant"),
+            merged.headers.as_ref().unwrap().get("x-tenant"),
             Some(&serde_json::json!("t1"))
         );
     }
@@ -506,7 +461,6 @@ mod tests {
         let mut declared = definition();
         declared.compat = Some(ProviderCompat {
             supports_developer_role: Some(false),
-            supports_strict_mode: Some(true),
             max_tokens_field: Some(LlmMaxTokenField::MaxCompletionTokens),
             ..Default::default()
         });
@@ -520,7 +474,6 @@ mod tests {
         let merged = apply_provider_defaults(pending, &registry).unwrap();
         let compat = merged.compat.expect("compat must merge");
         assert_eq!(compat.supports_developer_role, Some(true));
-        assert_eq!(compat.supports_strict_mode, Some(true));
         assert_eq!(
             compat.max_tokens_field,
             Some(LlmMaxTokenField::MaxCompletionTokens)
@@ -528,27 +481,16 @@ mod tests {
     }
 
     #[test]
-    fn local_gateway_detects_legacy_field_without_a_definition() {
-        use llm_suite_types::llm::generation::LlmMaxTokenField;
-        let registry = ProviderDefinitionRegistry::new();
-        let mut standalone = profile("local");
-        standalone.provider_id = None;
-        standalone.base_url = Some("http://localhost:11434/v1".to_string());
-        let merged = apply_provider_defaults(standalone, &registry).unwrap();
-        assert_eq!(
-            merged.compat.and_then(|c| c.max_tokens_field),
-            Some(LlmMaxTokenField::MaxTokens)
-        );
-    }
-
-    #[test]
-    fn explicit_compat_wins_over_detection() {
+    fn standalone_profile_gets_no_detected_compat() {
         use llm_suite_types::llm::generation::LlmMaxTokenField;
         use llm_suite_types::llm::ProviderCompat;
         let registry = ProviderDefinitionRegistry::new();
         let mut standalone = profile("local");
         standalone.provider_id = None;
         standalone.base_url = Some("http://localhost:11434/v1".to_string());
+        let merged = apply_provider_defaults(standalone.clone(), &registry).unwrap();
+        assert!(merged.compat.is_none(), "no address-based compat guessing");
+
         standalone.compat = Some(ProviderCompat {
             max_tokens_field: Some(LlmMaxTokenField::MaxCompletionTokens),
             ..Default::default()

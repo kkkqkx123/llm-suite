@@ -14,7 +14,7 @@ pub fn profile() -> LlmProfile {
         supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
-        parameters: None,
+        request_limits: None,
         generation: None,
         timeout: None,
         max_retries: None,
@@ -22,8 +22,6 @@ pub fn profile() -> LlmProfile {
         headers: None,
         metadata: None,
         tool_call_protocol: None,
-        auth_type: None,
-        custom_headers: None,
         custom_body: None,
         custom_body_enabled: None,
         query_params: None,
@@ -58,27 +56,26 @@ pub fn msg(role: MessageRole, text: &str) -> Message {
     }
 }
 
-pub fn request(messages: Vec<Message>, params: Option<serde_json::Value>) -> LlmRequest {
+pub fn request(
+    messages: Vec<Message>,
+    generation: Option<llm_suite_types::llm::generation::LlmGenerationParams>,
+) -> LlmRequest {
     LlmRequest {
         conversation: None,
         profile_id: "p1".to_string(),
         messages,
-        parameters: params,
-        generation: None,
+        request_limits: None,
+        generation,
         tools: None,
         tool_call_protocol: None,
         locked_tool_call_protocol: None,
-        violation_policy: None,
         execution_id: None,
         stream: None,
         dead_loop_detection: None,
-        protocol_auto_converted: None,
         timeout_ms: None,
         prompt_caching: None,
         token_estimation: None,
         cached_content: None,
-        max_retries: None,
-        retry_delay_ms: None,
         extra_headers: None,
     }
 }

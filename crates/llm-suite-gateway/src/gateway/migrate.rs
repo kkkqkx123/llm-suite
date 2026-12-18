@@ -6,6 +6,7 @@
 //! different profile), the owner calls [`LlmGateway::migrate_history_for_profile`]
 //! once and continues the session with the returned history.
 
+use llm_suite_codec::error::{LlmError, LlmResult};
 use llm_suite_message::transform::{transform_for_target, TransformTarget};
 use llm_suite_types::message::Message;
 
@@ -19,15 +20,15 @@ impl LlmGateway {
     /// are safe; a genuine move drops foreign thinking signatures and
     /// native blocks, downgrades images the target cannot carry, shortens
     /// overlong tool-call ids and synthesizes results for orphan calls. An
-    /// unknown target profile (or unknown source) never fails: unknown
-    /// targets return the history unchanged, unknown sources assume a
-    /// cross-model move so no foreign signature leaks.
+    /// unknown target or named source profile is a hard error; only an
+    /// absent source assumes a cross-model move so no foreign signature
+    /// leaks.
     pub fn migrate_history_for_profile(
         &self,
         messages: &[Message],
         from_profile_id: Option<&str>,
         to_profile_id: &str,
-    ) -> Vec<Message> {
+    ) -> LlmResult<Vec<Message>> {
         self.migrate_history_for_profile_with_image_support(
             messages,
             from_profile_id,
@@ -45,19 +46,29 @@ impl LlmGateway {
         from_profile_id: Option<&str>,
         to_profile_id: &str,
         supports_image: bool,
-    ) -> Vec<Message> {
-        let Some(target) = self.profiles.get(to_profile_id) else {
-            return messages.to_vec();
+    ) -> LlmResult<Vec<Message>> {
+        let target = self
+            .profiles
+            .get(to_profile_id)
+            .ok_or_else(|| LlmError::ProfileNotFound(to_profile_id.to_string()))?;
+        // An absent source means the caller does not know where the history
+        // came from: assume a cross-model move so no foreign signature
+        // leaks. A named source must exist — guessing hides typos.
+        let same_model = match from_profile_id {
+            None => false,
+            Some(source_id) => {
+                let source = self
+                    .profiles
+                    .get(source_id)
+                    .ok_or_else(|| LlmError::ProfileNotFound(source_id.to_string()))?;
+                source.model == target.model && source.format == target.format
+            }
         };
-        let same_model = from_profile_id
-            .and_then(|id| self.profiles.get(id))
-            .map(|source| source.model == target.model && source.format == target.format)
-            .unwrap_or(false);
         let wire_target = TransformTarget {
             supports_image,
             same_model,
         };
-        transform_for_target(messages, &wire_target)
+        Ok(transform_for_target(messages, &wire_target))
     }
 }
 
@@ -79,7 +90,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -87,8 +98,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -132,7 +141,7 @@ mod tests {
         gateway.register_profile(profile("a", "gpt-4o")).unwrap();
         gateway.register_profile(profile("b", "gpt-4o")).unwrap();
         let history = vec![thinking_message()];
-        let moved = gateway.migrate_history_for_profile(&history, Some("a"), "b");
+        let moved = gateway.migrate_history_for_profile(&history, Some("a"), "b").unwrap();
         assert_eq!(moved, history);
     }
 
@@ -143,7 +152,7 @@ mod tests {
         gateway
             .register_profile(profile("b", "claude-sonnet"))
             .unwrap();
-        let moved = gateway.migrate_history_for_profile(&[thinking_message()], Some("a"), "b");
+        let moved = gateway.migrate_history_for_profile(&[thinking_message()], Some("a"), "b").unwrap();
         assert_eq!(moved.len(), 1);
         match &moved[0].content {
             MessageContentValue::Rich(blocks) => assert!(
@@ -160,12 +169,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_target_keeps_history_unchanged() {
+    fn unknown_target_or_named_source_is_an_error() {
         let gateway = LlmGateway::new();
         gateway.register_profile(profile("a", "gpt-4o")).unwrap();
         let history = vec![thinking_message()];
-        let moved = gateway.migrate_history_for_profile(&history, Some("a"), "missing");
-        assert_eq!(moved, history);
+        assert!(
+            gateway
+                .migrate_history_for_profile(&history, Some("a"), "missing")
+                .is_err()
+        );
+        assert!(
+            gateway
+                .migrate_history_for_profile(&history, Some("ghost"), "a")
+                .is_err()
+        );
     }
 
     #[test]
@@ -174,7 +191,7 @@ mod tests {
         gateway
             .register_profile(profile("b", "claude-sonnet"))
             .unwrap();
-        let moved = gateway.migrate_history_for_profile(&[thinking_message()], None, "b");
+        let moved = gateway.migrate_history_for_profile(&[thinking_message()], None, "b").unwrap();
         assert_eq!(moved.len(), 1);
         match &moved[0].content {
             MessageContentValue::Rich(blocks) => assert!(

@@ -173,11 +173,11 @@ impl AuthRegistry {
             effective.base_url = Some(base_url);
         }
         if !model_auth.headers.is_empty() {
-            let mut headers = effective.custom_headers.clone().unwrap_or_default();
+            let mut headers = effective.headers.clone().unwrap_or_default();
             for (key, value) in model_auth.headers {
                 headers.insert(key, serde_json::Value::String(value));
             }
-            effective.custom_headers = Some(headers);
+            effective.headers = Some(headers);
         }
         Ok(Some(ResolvedAuth {
             profile: effective,
@@ -434,7 +434,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -442,8 +442,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,

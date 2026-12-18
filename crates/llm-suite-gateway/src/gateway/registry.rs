@@ -10,9 +10,28 @@ use std::sync::Arc;
 
 use super::LlmGateway;
 
+/// Retry budget applied once at registration when a profile leaves the
+/// fields unset, so the request path never guesses per call.
+const DEFAULT_MAX_RETRIES: u32 = 3;
+const DEFAULT_RETRY_DELAY_MS: u64 = 1000;
+
 impl LlmGateway {
     pub fn register_profile(&self, profile: LlmProfile) -> LlmResult<()> {
-        let effective = apply_provider_defaults(profile, &self.providers)?;
+        let mut effective = apply_provider_defaults(profile, &self.providers)?;
+        // Registered profiles always carry explicit retry values and a
+        // thinking-support stamp derived from their own configuration;
+        // hosts that stamp with catalog data before registering keep
+        // their stamp (fill-if-empty only fills unstamped profiles).
+        if effective.max_retries.is_none() {
+            effective.max_retries = Some(DEFAULT_MAX_RETRIES);
+        }
+        if effective.retry_delay.is_none() {
+            effective.retry_delay = Some(DEFAULT_RETRY_DELAY_MS);
+        }
+        if effective.supported_thinking_levels.is_empty() {
+            effective.supported_thinking_levels =
+                llm_suite_types::llm::generation::effective_thinking_support(&effective, None);
+        }
         let profile_id = effective.id.clone();
         self.profiles.register(effective)?;
         self.evict_clients_for_profile(&profile_id);

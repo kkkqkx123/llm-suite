@@ -38,7 +38,7 @@ pub(crate) fn profile() -> LlmProfile {
         supported_thinking_levels: Vec::new(),
         api_key: Some("sk-test".to_string()),
         base_url: None,
-        parameters: None,
+        request_limits: None,
         generation: None,
         timeout: None,
         max_retries: None,
@@ -46,8 +46,6 @@ pub(crate) fn profile() -> LlmProfile {
         headers: None,
         metadata: None,
         tool_call_protocol: None,
-        auth_type: None,
-        custom_headers: None,
         custom_body: None,
         custom_body_enabled: None,
         query_params: None,
@@ -75,7 +73,7 @@ pub(crate) fn request_with_format(format: ToolCallProtocol) -> LlmRequest {
             text_msg(MessageRole::System, "You are a helper"),
             text_msg(MessageRole::User, "What is the weather?"),
         ],
-        parameters: None,
+        request_limits: None,
         generation: None,
         tools: Some(vec![serde_json::from_value(serde_json::json!({
             "name": "get_weather",
@@ -89,17 +87,13 @@ pub(crate) fn request_with_format(format: ToolCallProtocol) -> LlmRequest {
         .unwrap()]),
         tool_call_protocol: Some(format),
         locked_tool_call_protocol: None,
-        violation_policy: None,
         execution_id: None,
         stream: None,
         dead_loop_detection: None,
-        protocol_auto_converted: None,
         timeout_ms: None,
         prompt_caching: None,
         token_estimation: None,
         cached_content: None,
-        max_retries: None,
-        retry_delay_ms: None,
         extra_headers: None,
     }
 }
@@ -237,23 +231,8 @@ mod tests {
     }
 
     #[test]
-    fn prompt_cache_key_passthrough_via_request_parameters() {
-        // The untyped passthrough remains an escape hatch for callers that
-        // do not use the typed request fields.
+    fn typed_prompt_cache_fields_reach_the_body() {
         let mut req = request_with_format(ToolCallProtocol::Native);
-        req.parameters = Some(serde_json::json!({"prompt_cache_key": "conv-42"}));
-        let codec = OpenaiChatCodec::new();
-        let body = codec.build_body(&req, &profile()).unwrap();
-        assert_eq!(body["prompt_cache_key"], serde_json::json!("conv-42"));
-    }
-
-    #[test]
-    fn typed_prompt_cache_fields_win_over_parameters() {
-        let mut req = request_with_format(ToolCallProtocol::Native);
-        req.parameters = Some(serde_json::json!({
-            "prompt_cache_key": "from-params",
-            "prompt_cache_retention": "in_memory",
-        }));
         req.prompt_caching = Some(LlmRequestCaching {
             enabled: true,
             ttl: None,
@@ -530,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_response_format_is_relaxed_when_the_endpoint_rejects_it() {
+    fn strict_response_format_is_emitted_as_configured() {
         use llm_suite_types::llm::generation::{LlmResponseFormat, ResponseFormatKind};
         let codec = OpenaiChatCodec::new();
         let mut req = request_with_format(ToolCallProtocol::Native);
@@ -543,15 +522,11 @@ mod tests {
             }),
             ..Default::default()
         });
-        let mut p = profile();
-        p.compat = Some(llm_suite_types::llm::ProviderCompat {
-            supports_strict_mode: Some(false),
-            ..Default::default()
-        });
-        let body = codec.build_body(&req, &p).unwrap();
+        let body = codec.build_body(&req, &profile()).unwrap();
         assert_eq!(
             body["response_format"]["json_schema"]["strict"],
-            serde_json::json!(false)
+            serde_json::json!(true),
+            "strict is emitted exactly as configured"
         );
     }
 }

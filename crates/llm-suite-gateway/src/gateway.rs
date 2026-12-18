@@ -212,7 +212,7 @@ mod tests {
             supported_thinking_levels: Vec::new(),
             api_key: None,
             base_url: None,
-            parameters: None,
+            request_limits: None,
             generation: None,
             timeout: None,
             max_retries: None,
@@ -220,8 +220,6 @@ mod tests {
             headers: None,
             metadata: None,
             tool_call_protocol: None,
-            auth_type: None,
-            custom_headers: None,
             custom_body: None,
             custom_body_enabled: None,
             query_params: None,
@@ -246,22 +244,18 @@ mod tests {
             conversation: None,
             profile_id: profile_id.to_string(),
             messages: Vec::new(),
-            parameters: None,
+            request_limits: None,
             generation: None,
             tools: None,
             tool_call_protocol: None,
             locked_tool_call_protocol: None,
-            violation_policy: None,
             execution_id: None,
             stream: None,
             dead_loop_detection: None,
-            protocol_auto_converted: None,
             timeout_ms: None,
             prompt_caching: None,
             token_estimation: None,
             cached_content: None,
-            max_retries: None,
-            retry_delay_ms: None,
             extra_headers: None,
         }
     }
@@ -300,27 +294,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_profile_id_resolves_to_default() {
-        let registry = CodecRegistry::new();
-        registry
-            .register("probe", Arc::new(ProbeCodec))
-            .expect("registration must succeed");
-        let gateway = LlmGateway::new_with_codec_registry(registry);
-        gateway
-            .register_profile(profile("p1", LlmFormat::Custom("probe".to_string())))
-            .unwrap();
-
-        // The custom codec fails inside `build_request` before any HTTP;
-        // reaching it proves the default profile was resolved.
-        let err = gateway.generate(&request(""), None).await.unwrap_err();
-        assert!(
-            err.to_string().contains("custom codec engaged"),
-            "empty id must resolve the default profile: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn empty_profile_id_errors_without_default() {
+    async fn empty_profile_id_is_an_error() {
         let gateway = LlmGateway::new();
         let err = gateway.generate(&request(""), None).await.unwrap_err();
         assert!(matches!(err, LlmError::ProfileNotFound(_)));
@@ -380,7 +354,6 @@ mod tests {
             name: None,
             description: None,
             base_url: Some("https://api.acme.test".to_string()),
-            auth_type: Some("bearer".to_string()),
             default_headers: None,
             format: LlmFormat::OpenaiChat,
             model_discovery: None,
@@ -410,7 +383,27 @@ mod tests {
 
         let stored = gateway.profiles.get("p1").unwrap();
         assert_eq!(stored.base_url.as_deref(), Some("https://api.acme.test"));
-        assert_eq!(stored.auth_type.as_deref(), Some("bearer"));
+    }
+
+    #[test]
+    fn register_profile_fills_retry_defaults_and_thinking_stamp() {
+        let gateway = LlmGateway::new();
+        let mut pending = profile("p1", LlmFormat::OpenaiChat);
+        pending.max_retries = None;
+        pending.retry_delay = None;
+        pending.generation = Some(llm_suite_types::llm::generation::LlmGenerationParams {
+            temperature: Some(0.2),
+            ..Default::default()
+        });
+        gateway.register_profile(pending).unwrap();
+
+        let stored = gateway.profiles.get("p1").unwrap();
+        assert_eq!(stored.max_retries, Some(3));
+        assert_eq!(stored.retry_delay, Some(1000));
+        assert!(
+            !stored.supported_thinking_levels.is_empty(),
+            "registration stamps the wire-derived thinking support"
+        );
     }
 
     #[test]
