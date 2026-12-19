@@ -335,9 +335,7 @@ mod tests {
             vec![],
             Some(llm_suite_types::llm::generation::LlmGenerationParams {
                 response_format: Some(llm_suite_types::llm::generation::LlmResponseFormat {
-                    kind: Some(
-                        llm_suite_types::llm::generation::ResponseFormatKind::JsonSchema,
-                    ),
+                    kind: Some(llm_suite_types::llm::generation::ResponseFormatKind::JsonSchema),
                     name: Some("answer".to_string()),
                     schema: Some(serde_json::json!({"type": "object"})),
                     strict: None,

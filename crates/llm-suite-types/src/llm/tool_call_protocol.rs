@@ -15,7 +15,6 @@ pub enum ToolCallProtocol {
 impl ToolCallProtocol {
     /// All supported protocols in canonical (snake_case) order.
     pub const ALL: [Self; 4] = [Self::Native, Self::Xml, Self::JsonWrapped, Self::JsonRaw];
-
 }
 
 impl FromStr for ToolCallProtocol {

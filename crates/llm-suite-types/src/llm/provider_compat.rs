@@ -93,7 +93,6 @@ impl ProviderCompat {
             && self.max_tokens_field.is_none()
             && self.tool_result_images.is_none()
     }
-
 }
 
 #[cfg(test)]
@@ -151,5 +150,4 @@ mod tests {
             Some(ToolResultImages::FollowupUser)
         );
     }
-
 }

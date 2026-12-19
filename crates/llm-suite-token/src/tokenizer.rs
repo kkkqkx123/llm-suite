@@ -212,7 +212,11 @@ impl Tokenizer for TiktokenTokenizer {
         let mut ends = Vec::with_capacity(ranks.len());
         let mut offset = 0usize;
         for rank in &ranks {
-            offset += self.bpe.decode_bytes(std::slice::from_ref(rank)).ok()?.len();
+            offset += self
+                .bpe
+                .decode_bytes(std::slice::from_ref(rank))
+                .ok()?
+                .len();
             ends.push(offset);
         }
         if offset == text.len() {
@@ -299,17 +303,12 @@ impl Tokenizer for HfTokenizer {
             // An encoding failure must never read as zero cost, which
             // would pass every budget check. Fall back to the default
             // coefficient heuristic for this call.
-            Err(_) => {
-                crate::estimation::TokenEstimator::default().estimate_heuristic(text)
-            }
+            Err(_) => crate::estimation::TokenEstimator::default().estimate_heuristic(text),
         }
     }
 
     fn encode_token_ends(&self, text: &str) -> Option<Vec<usize>> {
-        let encoding = self
-            .tokenizer
-            .encode(text, self.add_special_tokens)
-            .ok()?;
+        let encoding = self.tokenizer.encode(text, self.add_special_tokens).ok()?;
         // Special tokens added by post-processing carry empty ranges at
         // the edges; only real spans contribute an end offset.
         let mut ends = Vec::new();
@@ -400,7 +399,11 @@ mod tests {
         let tokenizer = resolve_tokenizer_checked(Some(&spec))
             .expect("resolve")
             .expect("tokenizer");
-        for text in ["Hello, world!", "fn foo() -> u32 { 42 }", "媒体服务器 parse"] {
+        for text in [
+            "Hello, world!",
+            "fn foo() -> u32 { 42 }",
+            "媒体服务器 parse",
+        ] {
             let ends = tokenizer
                 .encode_token_ends(text)
                 .expect("token ends for fixture text");

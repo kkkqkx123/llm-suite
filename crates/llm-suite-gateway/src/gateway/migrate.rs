@@ -141,7 +141,9 @@ mod tests {
         gateway.register_profile(profile("a", "gpt-4o")).unwrap();
         gateway.register_profile(profile("b", "gpt-4o")).unwrap();
         let history = vec![thinking_message()];
-        let moved = gateway.migrate_history_for_profile(&history, Some("a"), "b").unwrap();
+        let moved = gateway
+            .migrate_history_for_profile(&history, Some("a"), "b")
+            .unwrap();
         assert_eq!(moved, history);
     }
 
@@ -152,7 +154,9 @@ mod tests {
         gateway
             .register_profile(profile("b", "claude-sonnet"))
             .unwrap();
-        let moved = gateway.migrate_history_for_profile(&[thinking_message()], Some("a"), "b").unwrap();
+        let moved = gateway
+            .migrate_history_for_profile(&[thinking_message()], Some("a"), "b")
+            .unwrap();
         assert_eq!(moved.len(), 1);
         match &moved[0].content {
             MessageContentValue::Rich(blocks) => assert!(
@@ -173,16 +177,12 @@ mod tests {
         let gateway = LlmGateway::new();
         gateway.register_profile(profile("a", "gpt-4o")).unwrap();
         let history = vec![thinking_message()];
-        assert!(
-            gateway
-                .migrate_history_for_profile(&history, Some("a"), "missing")
-                .is_err()
-        );
-        assert!(
-            gateway
-                .migrate_history_for_profile(&history, Some("ghost"), "a")
-                .is_err()
-        );
+        assert!(gateway
+            .migrate_history_for_profile(&history, Some("a"), "missing")
+            .is_err());
+        assert!(gateway
+            .migrate_history_for_profile(&history, Some("ghost"), "a")
+            .is_err());
     }
 
     #[test]
@@ -191,7 +191,9 @@ mod tests {
         gateway
             .register_profile(profile("b", "claude-sonnet"))
             .unwrap();
-        let moved = gateway.migrate_history_for_profile(&[thinking_message()], None, "b").unwrap();
+        let moved = gateway
+            .migrate_history_for_profile(&[thinking_message()], None, "b")
+            .unwrap();
         assert_eq!(moved.len(), 1);
         match &moved[0].content {
             MessageContentValue::Rich(blocks) => assert!(

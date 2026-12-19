@@ -13,7 +13,7 @@ pub use count::{
     estimate_request_tokens, estimate_request_tokens_detailed, estimate_request_tokens_with,
     estimate_tool_declarations, estimate_tool_declarations_with, EstimateSummary,
 };
-pub use estimation::{estimate_tokens, TokenEstimator};
+pub use estimation::TokenEstimator;
 pub use pricing::{
     compute_baseline_cost, compute_cache_savings, compute_cost, CacheTokenScope, TokenCost,
     TokenPricing, TokenPricingTier,

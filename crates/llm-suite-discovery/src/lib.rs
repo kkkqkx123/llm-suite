@@ -377,9 +377,7 @@ fn apply_discovery_auth(
     };
     match format {
         llm_suite_types::llm::LlmFormat::Anthropic => request.header("x-api-key", api_key),
-        llm_suite_types::llm::LlmFormat::GeminiNative => {
-            request.header("x-goog-api-key", api_key)
-        }
+        llm_suite_types::llm::LlmFormat::GeminiNative => request.header("x-goog-api-key", api_key),
         _ => request.header("Authorization", format!("Bearer {api_key}")),
     }
 }

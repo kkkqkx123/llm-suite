@@ -371,7 +371,6 @@ pub fn build_bearer_header(api_key: &Option<String>) -> Option<(String, String)>
 mod tests {
     use super::*;
 
-
     #[test]
     fn deep_merge_merges_objects_recursively() {
         let target = serde_json::json!({

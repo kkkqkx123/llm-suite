@@ -64,10 +64,7 @@ mod tests {
     };
     use llm_suite_types::llm::LlmFormat;
 
-    fn profile_with(
-        format: LlmFormat,
-        generation: Option<LlmGenerationParams>,
-    ) -> LlmProfile {
+    fn profile_with(format: LlmFormat, generation: Option<LlmGenerationParams>) -> LlmProfile {
         LlmProfile {
             ws: None,
             id: "p1".to_string(),
@@ -129,16 +126,14 @@ mod tests {
     #[test]
     fn anthropic_thinking_budget_is_validated() {
         let profile = profile_with(LlmFormat::Anthropic, None);
-        let request = request_with(
-            Some(LlmGenerationParams {
-                max_tokens: Some(1000),
-                thinking: Some(LlmThinkingConfig {
-                    budget_tokens: Some(2000),
-                    ..Default::default()
-                }),
+        let request = request_with(Some(LlmGenerationParams {
+            max_tokens: Some(1000),
+            thinking: Some(LlmThinkingConfig {
+                budget_tokens: Some(2000),
                 ..Default::default()
             }),
-        );
+            ..Default::default()
+        }));
         assert!(resolve_generation(&profile, &request).is_err());
     }
 
@@ -395,31 +390,27 @@ mod tests {
     fn enriched_profile_rejects_level_outside_effective_support() {
         let mut profile = profile_with(LlmFormat::OpenaiChat, None);
         profile.supported_thinking_levels = vec![ThinkingLevel::None, ThinkingLevel::Low];
-        let request = request_with(
-            Some(LlmGenerationParams {
-                thinking: Some(LlmThinkingConfig {
-                    level: Some(ThinkingLevel::High),
-                    ..Default::default()
-                }),
+        let request = request_with(Some(LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                level: Some(ThinkingLevel::High),
                 ..Default::default()
             }),
-        );
+            ..Default::default()
+        }));
         let error = resolve_generation(&profile, &request).expect_err("high is outside support");
         assert!(
             error.to_string().contains("not supported by profile 'p1'"),
             "{error}"
         );
         // A request-level declaration cannot widen the profile support.
-        let widening = request_with(
-            Some(LlmGenerationParams {
-                thinking: Some(LlmThinkingConfig {
-                    level: Some(ThinkingLevel::High),
-                    levels: Some(vec![ThinkingLevel::High]),
-                    ..Default::default()
-                }),
+        let widening = request_with(Some(LlmGenerationParams {
+            thinking: Some(LlmThinkingConfig {
+                level: Some(ThinkingLevel::High),
+                levels: Some(vec![ThinkingLevel::High]),
                 ..Default::default()
             }),
-        );
+            ..Default::default()
+        }));
         assert!(resolve_generation(&profile, &widening).is_err());
         // Unenriched profiles derive the wire-capable set on the spot:
         // a wire-supported level still resolves, an unsupported one fails.

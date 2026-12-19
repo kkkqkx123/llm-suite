@@ -127,11 +127,11 @@ fn enforce_request_limits(effective: &LlmRequest, profile: &LlmProfile) -> LlmRe
     if let Some(limits) = effective.request_limits.as_ref() {
         llm_suite_types::llm::check_request_limits(limits, &effective.messages, &effective.tools)
             .map_err(|reason| {
-                LlmError::ConfigError(format!(
-                    "Profile '{}' rejected the request: {reason}",
-                    profile.id
-                ))
-            })?;
+            LlmError::ConfigError(format!(
+                "Profile '{}' rejected the request: {reason}",
+                profile.id
+            ))
+        })?;
     }
     Ok(())
 }

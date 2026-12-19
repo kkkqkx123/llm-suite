@@ -166,9 +166,7 @@ mod tests {
 
     #[test]
     fn params_pass_through_except_stream_and_stop() {
-        use llm_suite_types::llm::generation::{
-            LlmThinkingConfig, LlmToolChoice, ToolChoiceMode,
-        };
+        use llm_suite_types::llm::generation::{LlmThinkingConfig, LlmToolChoice, ToolChoiceMode};
         let req = request(
             vec![msg(MessageRole::User, "Hello")],
             Some(llm_suite_types::llm::generation::LlmGenerationParams {

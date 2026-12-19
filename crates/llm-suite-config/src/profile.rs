@@ -486,5 +486,4 @@ mod tests {
         });
         assert!(validate_profile(&bad_sampling).is_err());
     }
-
 }

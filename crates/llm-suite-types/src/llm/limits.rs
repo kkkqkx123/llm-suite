@@ -90,8 +90,7 @@ mod tests {
             max_images_per_request: Some(4),
         };
         let value = serde_json::to_value(&limits).expect("limits serialize");
-        let parsed: LlmRequestLimits =
-            serde_json::from_value(value).expect("limits parse");
+        let parsed: LlmRequestLimits = serde_json::from_value(value).expect("limits parse");
         assert_eq!(parsed, limits);
     }
 }

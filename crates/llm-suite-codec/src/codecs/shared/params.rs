@@ -10,4 +10,3 @@ pub fn resolve_generation(
 ) -> crate::error::LlmResult<llm_suite_types::llm::generation::LlmGenerationParams> {
     crate::generation::resolve_generation(profile, request)
 }
-

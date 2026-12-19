@@ -427,10 +427,7 @@ pub struct SpeechGenerationConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<String>,
     /// BCP-47 language code for the generated speech.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
 }
 
