@@ -241,6 +241,12 @@ impl TokenEstimator {
     ///
     /// Returns the byte offset where to split. The offset always advances by
     /// whole chars, so the result is guaranteed to be a char boundary.
+    ///
+    /// Admission rule for callers: use this only where the budget unit is
+    /// tokens and the text is being cut for a model window, measured with
+    /// the estimator frozen for that session. Byte-, character- and
+    /// presentation-oriented truncation stays on its own budgets and must
+    /// not route through here.
     pub fn find_split_point(&self, text: &str, max_tokens: usize) -> usize {
         // With a resolved tokenizer, split at a token boundary so the
         // prefix encodes to at most `max_tokens` real tokens; without

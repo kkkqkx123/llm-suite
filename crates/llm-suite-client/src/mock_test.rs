@@ -197,6 +197,11 @@ async fn count_tokens_matches_production_estimation() {
     let req = request("mock", "a b c d e f g h");
     let result = client.count_tokens(&req, None).await.unwrap();
     assert_eq!(result.input_tokens, 7);
+    assert_eq!(
+        result.source,
+        llm_suite_types::llm::TokenCountSource::LocalHeuristic,
+        "mock counts are local and must say so"
+    );
 }
 
 #[tokio::test]

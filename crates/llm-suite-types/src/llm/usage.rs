@@ -147,12 +147,84 @@ impl TokenUsageStats {
     }
 }
 
-/// Result of a provider-side token counting API call.
+/// Layer a token count came from. Every count result states its layer
+/// explicitly so consumers never infer provenance from payload presence:
+/// provider counts are authoritative for the supported endpoint formats,
+/// a local tokenizer is exact for text length when it is the model’s own,
+/// and the coefficient heuristic is the always-available fallback.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenCountSource {
+    /// Counted by the provider count-tokens endpoint.
+    Provider,
+    /// Counted locally with a resolved tokenizer (see `tokenizer_id`).
+    LocalTokenizer,
+    /// Estimated locally with the coefficient heuristic.
+    #[default]
+    LocalHeuristic,
+}
+
+impl TokenCountSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::LocalTokenizer => "local_tokenizer",
+            Self::LocalHeuristic => "local_heuristic",
+        }
+    }
+
+    /// Whether the count came from a local layer (tokenizer or heuristic)
+    /// as opposed to the provider endpoint.
+    pub const fn is_local(self) -> bool {
+        !matches!(self, Self::Provider)
+    }
+}
+
+/// Result of token counting for one request. The `source` layer is
+/// decided once where the count is produced (provider endpoint when the
+/// format offers one, local estimation otherwise) and travels with the
+/// number end to end: `raw` is payload only and never doubles as the
+/// provenance signal.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TokenCountResult {
     pub input_tokens: u32,
+    /// Layer the count came from; see [`TokenCountSource`].
+    pub source: TokenCountSource,
+    /// Resolved local tokenizer id when `source` is
+    /// [`TokenCountSource::LocalTokenizer`]; `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokenizer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw: Option<serde_json::Value>,
+}
+
+impl TokenCountResult {
+    /// A count returned by the provider count-tokens endpoint, with its
+    /// untouched response body as payload.
+    pub fn provider(input_tokens: u32, raw: serde_json::Value) -> Self {
+        Self {
+            input_tokens,
+            source: TokenCountSource::Provider,
+            tokenizer_id: None,
+            raw: Some(raw),
+        }
+    }
+
+    /// A local estimate: a resolved tokenizer id marks the tokenizer
+    /// layer, its absence marks the coefficient heuristic.
+    pub fn local_estimated(input_tokens: u32, tokenizer_id: Option<String>) -> Self {
+        let source = if tokenizer_id.is_some() {
+            TokenCountSource::LocalTokenizer
+        } else {
+            TokenCountSource::LocalHeuristic
+        };
+        Self {
+            input_tokens,
+            source,
+            tokenizer_id,
+            raw: None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +272,40 @@ mod tests {
         assert_eq!(history.execution_id.as_deref(), Some("exec-1"));
         // Real entries never carry the estimation marker.
         assert_eq!(history.estimated, None);
+    }
+
+    #[test]
+    fn count_result_carries_its_source_layer() {
+        let provider = TokenCountResult::provider(42, serde_json::json!({"input_tokens": 42}));
+        assert_eq!(provider.source, TokenCountSource::Provider);
+        assert!(!provider.source.is_local());
+        assert_eq!(provider.tokenizer_id, None);
+        assert!(provider.raw.is_some());
+        let rendered = serde_json::to_value(&provider).expect("serialize");
+        assert_eq!(rendered["source"], "provider");
+
+        let tokenized =
+            TokenCountResult::local_estimated(7, Some("tiktoken:o200k_base".to_string()));
+        assert_eq!(tokenized.source, TokenCountSource::LocalTokenizer);
+        assert!(tokenized.source.is_local());
+        assert_eq!(
+            tokenized.tokenizer_id.as_deref(),
+            Some("tiktoken:o200k_base")
+        );
+        assert_eq!(tokenized.raw, None);
+
+        let heuristic = TokenCountResult::local_estimated(9, None);
+        assert_eq!(heuristic.source, TokenCountSource::LocalHeuristic);
+        assert_eq!(heuristic.source.as_str(), "local_heuristic");
+        let rendered = serde_json::to_value(&heuristic).expect("serialize");
+        assert_eq!(rendered["source"], "local_heuristic");
+        assert!(rendered.get("tokenizer_id").is_none());
+
+        // The source field is part of the wire shape: a payload without it
+        // is rejected instead of guessed from the raw body.
+        let missing: Result<TokenCountResult, _> =
+            serde_json::from_value(serde_json::json!({"input_tokens": 3, "raw": {}}));
+        assert!(missing.is_err(), "source must be explicit on the wire");
     }
 
     #[test]

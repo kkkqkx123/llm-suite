@@ -124,6 +124,11 @@ impl LlmGateway {
         ))
     }
 
+    /// Explicit token counting entry point. The counting contract lives
+    /// on the client trait: provider endpoint first with failures
+    /// propagated, local estimation only when no endpoint exists, and
+    /// the result always carries its source layer. Mock routing obeys
+    /// the same contract (the mock marks its local layer).
     pub async fn count_tokens(
         &self,
         request: &LlmRequest,

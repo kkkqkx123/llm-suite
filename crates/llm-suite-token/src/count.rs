@@ -7,7 +7,7 @@
 //! HTTP clients or codecs.
 
 use super::estimation::TokenEstimator;
-use llm_suite_types::llm::LlmRequest;
+use llm_suite_types::llm::{LlmRequest, TokenCountResult};
 use llm_suite_types::message::{Message, MessageContent, MessageContentValue};
 
 /// Estimate tokens for a single message with the built-in estimator.
@@ -160,6 +160,16 @@ pub fn estimate_request_tokens_detailed(request: &LlmRequest) -> EstimateSummary
         tokens: estimate_request_tokens_with(request, &estimator),
         tokenizer: estimator.tokenizer_id().map(str::to_string),
     }
+}
+
+/// Locally estimated token count for a request, marked with the layer
+/// that produced it: the resolved tokenizer when one applies, otherwise
+/// the coefficient heuristic. This is the single mapping from a detailed
+/// estimate to a [`TokenCountResult`], so client fallback and test
+/// doubles mark provenance identically.
+pub fn estimate_request_token_count(request: &LlmRequest) -> TokenCountResult {
+    let summary = estimate_request_tokens_detailed(request);
+    TokenCountResult::local_estimated(summary.tokens, summary.tokenizer)
 }
 
 fn estimator_for_request(request: &LlmRequest) -> TokenEstimator {
@@ -399,6 +409,58 @@ mod tests {
         // system: 13 letters * 0.25 + 3 spaces * 0.2 = 3.85 -> 4 + 4 = 8;
         // user: 2 + 4 = 6; total 14
         assert_eq!(estimate_request_tokens(&req), 14);
+    }
+
+    fn bare_request(messages: Vec<Message>) -> LlmRequest {
+        LlmRequest {
+            conversation: None,
+            profile_id: "default".to_string(),
+            messages,
+            request_limits: None,
+            generation: None,
+            tools: None,
+            tool_call_protocol: None,
+            locked_tool_call_protocol: None,
+            execution_id: None,
+            stream: None,
+            dead_loop_detection: None,
+            timeout_ms: None,
+            prompt_caching: None,
+            token_estimation: None,
+            cached_content: None,
+            extra_headers: None,
+        }
+    }
+
+    #[test]
+    fn local_count_marks_the_heuristic_layer_without_a_tokenizer() {
+        use llm_suite_types::llm::TokenCountSource;
+        let req = bare_request(vec![text_message(MessageRole::User, "Hello")]);
+        let counted = estimate_request_token_count(&req);
+        assert_eq!(counted.source, TokenCountSource::LocalHeuristic);
+        assert_eq!(counted.tokenizer_id, None);
+        assert_eq!(counted.input_tokens, estimate_request_tokens(&req));
+        assert_eq!(counted.raw, None);
+    }
+
+    #[cfg(feature = "tokenizer-tiktoken")]
+    #[test]
+    fn local_count_marks_the_tokenizer_layer_with_its_id() {
+        use llm_suite_types::llm::{
+            TiktokenEncoding, TokenCountSource, TokenizerKind, TokenizerSpec,
+        };
+        let mut req = bare_request(vec![text_message(MessageRole::User, "Hello, world!")]);
+        req.token_estimation = Some(TokenEstimationConfig {
+            tokenizer: Some(TokenizerSpec {
+                kind: TokenizerKind::Tiktoken,
+                encoding: Some(TiktokenEncoding::O200kBase),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let counted = estimate_request_token_count(&req);
+        assert_eq!(counted.source, TokenCountSource::LocalTokenizer);
+        assert_eq!(counted.tokenizer_id.as_deref(), Some("tiktoken:o200k_base"));
     }
 
     #[test]

@@ -421,12 +421,11 @@ impl LlmClient for MockLlmClient {
         request: &LlmRequest,
         _cancel: Option<tokio_util::sync::CancellationToken>,
     ) -> LlmResult<llm_suite_types::llm::TokenCountResult> {
-        // Mock returns a simple estimation wrapped in TokenCountResult
-        let estimated = llm_suite_token::count::estimate_request_tokens(request);
-        Ok(llm_suite_types::llm::TokenCountResult {
-            input_tokens: estimated,
-            raw: None,
-        })
+        // The mock counts locally like the production fallback and marks
+        // the local layer honestly; it never poses as a provider count.
+        Ok(llm_suite_token::count::estimate_request_token_count(
+            request,
+        ))
     }
 }
 

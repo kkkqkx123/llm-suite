@@ -23,6 +23,11 @@ pub trait LlmClient: Send + Sync {
         request: &LlmRequest,
         cancel: Option<CancellationToken>,
     ) -> impl Future<Output = LlmResult<Box<dyn MessageStream>>> + Send;
+    /// Count the request's input tokens. Contract: when the format offers
+    /// a provider count endpoint the result comes from it and any
+    /// transport or HTTP failure propagates as an error — never a silent
+    /// local estimate; only when no endpoint exists does the count fall
+    /// back to local estimation, marked with its local source layer.
     fn count_tokens(
         &self,
         request: &LlmRequest,
@@ -454,9 +459,12 @@ impl LlmClientImpl {
         serde_json::from_str(&body).map_err(LlmError::SerializationError)
     }
 
-    /// Execute token counting for a request: provider count-tokens API    /// first, local estimation as fallback. Transport execution lives
-    /// here with the rest of the HTTP paths; `token::count` only owns
-    /// the pure estimation fallback.
+    /// Execute token counting for a request: provider count-tokens API
+    /// first when the format offers an endpoint, local estimation only
+    /// when it does not. Endpoint failures propagate; the fallback result
+    /// carries its local source layer. Transport execution lives here
+    /// with the rest of the HTTP paths; `token::count` only owns the pure
+    /// estimation fallback.
     async fn count_tokens_inner(
         &self,
         request: &LlmRequest,
@@ -506,17 +514,16 @@ impl LlmClientImpl {
             let body = response.text().await?;
             let json: serde_json::Value = serde_json::from_str(&body)?;
             let input_tokens = self.codec.parse_count_tokens_response(&json)?;
-            Ok(llm_suite_types::llm::TokenCountResult {
+            Ok(llm_suite_types::llm::TokenCountResult::provider(
                 input_tokens,
-                raw: Some(json),
-            })
+                json,
+            ))
         } else {
-            // Fallback to local estimation
-            let estimated = llm_suite_token::count::estimate_request_tokens(request);
-            Ok(llm_suite_types::llm::TokenCountResult {
-                input_tokens: estimated,
-                raw: None,
-            })
+            // No endpoint for this format: local estimation, marked with
+            // the layer that produced it (tokenizer or heuristic).
+            Ok(llm_suite_token::count::estimate_request_token_count(
+                request,
+            ))
         }
     }
 }

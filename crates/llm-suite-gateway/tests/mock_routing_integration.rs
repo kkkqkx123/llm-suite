@@ -189,4 +189,9 @@ async fn count_tokens_routes_to_mock() {
     // The mock counts via local estimation, so a non-zero count proves the
     // request reached the mock's estimator.
     assert!(result.input_tokens > 0);
+    assert_eq!(
+        result.source,
+        llm_suite_types::llm::TokenCountSource::LocalHeuristic,
+        "mock counts must be marked as the local layer, not the provider"
+    );
 }
